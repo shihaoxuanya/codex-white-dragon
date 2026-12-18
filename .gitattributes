@@ -1,0 +1,6 @@
+*.vbs -text
+*.mp4 binary
+*.wav binary
+*.png binary
+*.ico binary
+art/textures.js -diff -text

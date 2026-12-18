@@ -4,3 +4,12 @@
 .edge-*/
 .chrome-*/
 .diagnostic/
+
+# Local previews, other cuts, installer output and machine-specific shortcuts
+/versions/
+/tools/*/output/
+__pycache__/
+*.pyc
+*.lnk
+*.zip
+*.zip.tmp

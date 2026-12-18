@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-100 -100 200 200" width="320" height="320">
+<defs>
+  <linearGradient id="g" x1="0" y1="0" x2=".3" y2="1"><stop stop-color="#ffe7a8"/><stop offset=".39" stop-color="#fffcdf"/><stop offset="1" stop-color="#cc8840"/></linearGradient>
+  <linearGradient id="s" x1=".3" y1=".1" x2=".65" y2="1"><stop stop-color="#ffffff"/><stop offset=".58" stop-color="#87eaff"/><stop offset="1" stop-color="#4d91ff"/></linearGradient>
+</defs>
+<g fill="url(#g)">
+<path d="M-14 -61 A63 63 0 1 0 61 18 A59 59 0 1 1 -14 -61M-60 12 A61 61 0 0 0 10 60 A57 57 0 0 1 -60 12"/>
+<path d="M-8 -20 -1 -92 6 -20 0 -34ZM17 -8 89 -2 17 5 33 -2ZM-17 -8 -89 -2 -17 5 -33 -2ZM-8 16 -1 90 6 16 0 27Z"/>
+<path d="M-14 -14C-45 -31 -52 -56 -56 -86Q-49 -64 -36 -55L-39 -69Q-25 -55 -14 -14M14 -14C45 -31 52 -56 56 -86Q49 -64 36 -55L39 -69Q25 -55 14 -14"/>
+<path d="M-34 14 -45 42 -15 21 -36 32ZM34 14 45 42 15 21 36 32ZM55 -45 59 -32 73 -29 59 -26 55 -13 52 -26 39 -29 52 -32Z"/>
+</g>
+<path fill="url(#s)" fill-rule="evenodd" d="M0 -51Q4 -14 35 -2Q6 9 0 48Q-6 9 -35 -2Q-4 -14 0 -51ZM0 -21 -11 -2 0 18 11 -2Z"/>
+<path fill="#fff9e7" d="M0 -10 5 -2 0 7 -5 -2Z"/>
+<path fill="none" stroke="url(#s)" stroke-width="1.55" d="M-66 -11 A68 68 0 0 1 -54 -41M-56 39A68 68 0 0 0 -16 66M7 67A68 68 0 0 0 67 9"/>
+</svg>

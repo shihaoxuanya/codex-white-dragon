@@ -1,56 +1,51 @@
-# Codex 白龙娘启动动画
+# 白龙 · 星蚀
 
-一个独立的 Windows 启动入口：播放白龙娘变身动画，同时启动 Microsoft Store 版 Codex。动画结束后，画面渐隐并切换至最大化的 Codex 窗口。
+**Codex Eclipse** 是一个独立的 Windows 启动入口。主片 17.6 秒，含原创立体声配乐。随后进入无声的动态尾景，12 秒循环一次。全部画面和声音随包提供，可离线播放。
 
-这是非官方个人项目，与 OpenAI 及角色原作者没有官方关联。
+![白龙·星蚀成片预览](Eclipse-Preview.png)
 
-## 效果预览
+[标准版](Codex-Eclipse.mp4) · [宽屏版](Codex-Eclipse-Wide.mp4) · [循环尾景](Codex-Eclipse-Coda.mp4) · [新旧版原速对比](Transition-Compare.mp4)
 
-**变身时刻**
+## 先看成片
 
-![变身时刻](assets/transformation.png)
-
-**白龙娘形态**
-
-![白龙娘形态](assets/dragon-form.png)
-
-## 使用要求
-
-- Windows，安装在默认位置的 Microsoft Edge。
-- Microsoft Store 版 Codex：启动器使用其应用标识打开应用，并按 Store 安装路径识别窗口。其他安装方式未测试。
-- Windows PowerShell 和 Windows Script Host（Windows 通常自带）。
-
-## 使用
-
-1. 从 GitHub 下载项目并完整解压，保留文件的相对位置。
-2. 双击 `Install-Codex.vbs`，按提示完成安装。安装程序会将运行文件复制到 `%LOCALAPPDATA%\CodexWhiteDragon` 下的版本目录，并在桌面创建启动快捷方式及设置图标；如果默认安装目录已被其他文件占用，会自动选择带编号的目录。
-3. 双击桌面的「Codex 白龙启动」快捷方式，播放动画并启动 Codex。按 `Esc` 可以跳过动画；Codex 准备好后自动进入。
-4. 双击项目中的 `Preview-Animation.vbs` 可单独预览，不启动 Codex。按 `Esc` 退出预览。
-
-更新版本时，重新解压并运行 `Install-Codex.vbs`。安装程序会保留旧版本并更新它自己创建的桌面快捷方式。如果桌面已有同名的其他快捷方式，安装程序会使用其他名称，避免覆盖它。
-
-动画约 12 秒；Codex 加载较慢时，动画结束后的等待画面会继续显示。系统启用减少动态效果时，动画会缩短。动画覆盖 Codex 所在的显示器，Codex 使用 Windows 最大化窗口，保留系统标题栏和任务栏。
-
-也可以直接在浏览器中打开 `animation.html` 预览网页动画，但它不会启动 Codex。普通浏览器可能限制自动播放声音，可使用画面上的声音按钮。
-
-## 工作方式与排查
-
-- 启动器使用独立的 Edge 配置目录 `%LOCALAPPDATA%\CodexStartupEffect\EdgeProfile`。启动阶段日志保存在 `%LOCALAPPDATA%\CodexStartupEffect\launcher.log`；日志记录启动阶段和窗口诊断信息，不记录聊天内容。
-- 为判断何时切换，启动器通过 Windows 辅助功能检查 Codex 输入框是否可用，不读取输入内容。如果检测不到，会在等待一段时间后退出动画。此检查不能保证网络或后台加载已经完成。
-- 如果动画未出现，请确认 Edge 在默认安装位置、已安装 Microsoft Store 版 Codex，并查看上述日志。如果启动器检测到你切换到其他应用，可能不显示动画，以免覆盖当前操作。
-- 安装及启动入口运行的 PowerShell 使用 `-ExecutionPolicy Bypass` 启动对应脚本进程，不修改系统全局执行策略。
-- 项目不会修改官方应用安装包或聊天数据，也不会替换原有 Codex 入口。停止使用时，可删除安装时创建的桌面快捷方式和安装完成提示中显示的安装目录；如不再需要，也可手动删除上述 Edge 配置和日志目录。
-
-## 文件
-
-| 文件 | 用途 |
+| 你想做什么 | 双击哪个文件 |
 | --- | --- |
-| `Install-Codex.vbs`、`install.ps1` | 一键安装及桌面快捷方式创建 |
-| `Start-Codex-Animation.vbs` | 动画启动入口 |
-| `Preview-Animation.vbs` | 独立预览入口 |
-| `launcher.ps1` | 窗口协调、启动和切换逻辑 |
-| `animation.html` | 动画画面与合成音效 |
-| `celestial-background.png` | 背景 |
-| `character-before.png` | 变身前立绘 |
-| `character-dragon.png` | 变身后立绘 |
-| `white-dragon-icon.ico` | 可选的快捷方式图标 |
+| 连续看主片和动态尾景，直到自行退出 | `Preview-Animation.vbs` |
+| 查看 16∶9 成片，1920 × 1080，60 帧/秒 | `Codex-Eclipse.mp4` |
+| 查看 2∶1 宽屏成片，2160 × 1080，60 帧/秒 | `Codex-Eclipse-Wide.mp4` |
+| 单看一轮动态尾景，2160 × 1080，60 帧/秒 | `Codex-Eclipse-Coda.mp4` |
+| 播放动画，同时打开 Microsoft Store 版 Codex | `Start-Codex-Animation.vbs` |
+| 创建独立桌面快捷方式「Codex 白龙·星蚀」 | `Install-Codex.vbs` |
+| 在浏览器中看自适应动画 | `animation.html` |
+
+使用启动器前请先完整解压，保留 `art` 文件夹和文件名。画面包含推镜和局部强光。网页和启动器遵循系统“减少动态效果”设置，启用时保留静止海报。单个 MP4 文件有固定长度，要看主片自动接上循环尾景，请用预览或打开网页。
+
+预览时按空格暂停或继续，按 M 静音，按 R 重播，按 Esc 退出。移动鼠标可唤回按钮。单独预览会一直播放尾景，直到退出或重播。直接在浏览器中打开时还可按 F 切换全屏。若浏览器拦截自动播放声音，点击「开启声音」，再按 R 即可从头听。
+
+正式启动时按 Esc 可直接进入动态尾景。主片结束且 Codex 就绪后会立即开始淡入应用，无需等待尾景播满一轮。启动耗时会随设备状态变化。预览时不会启动 Codex。
+
+## 她把星光交给你
+
+她在海面接住金色的星，身影随星屑淡去。星光向外展开，镜头穿过光环，正对上白龙的眼睛。冰蓝的瞳孔转为淡紫，竖瞳收成一线。光从这一线中漫出，照亮她的双翼和鳞尾。她垂眼微笑，掌心的星落在 CODEX 字标上。
+
+角色原案为 **ZipZipPipe**。人形与龙形全身立绘沿用此前「Codex 白龙娘启动动画」项目，近景基于同一龙形立绘重新绘制。外形对照了[角色三视图及出处](https://genderswapai.com/zh-CN/ai-gijinka/gpt)，保留弯角、浅紫眼睛、尖耳、银结流苏、浅色龙翼与鳞尾。神态取自[社区对 GPT 娘的性格讨论整理](https://github.com/HABAI182/ai-girls-atlas/blob/main/docs/20-persona-series-and-community-discussions-2026-12-01.md)中沉稳而体贴的前辈形象。接星、递星为本片的演出设计。
+
+本作是非官方个人同人项目。角色原案及相关素材的权利归相应作者，公开发布、再分发或商用前请自行核对各项素材的授权。新绘关键画面与提示词见 [美术记录](ART.md)。
+
+## 安装与移除
+
+启动器针对默认安装位置的 Microsoft Edge、Windows PowerShell、Windows Script Host 和 Microsoft Store 版 Codex 设计。安装会把运行文件放到 `%LOCALAPPDATA%\CodexEclipse\Versions` 的独立子目录，并在桌面创建新快捷方式。若遇到其他程序的同名路径会自动使用编号。旧版「Codex 白龙启动」和官方入口保持原样。
+
+启动器使用独立的 Edge 配置目录，以最大化窗口显示 Codex。它通过 Windows 辅助功能检测编辑框是否可用，不读取输入内容。动画窗口无法按时就绪或当前焦点已切换到其他应用时，启动器会优先让出桌面。故障日志位于 `%LOCALAPPDATA%\CodexEclipseLauncher\launcher.log`。入口脚本只在本次 PowerShell 进程内使用 `-ExecutionPolicy Bypass`。
+
+如需移除，先关闭动画，删除本版快捷方式和安装成功时提示的独立安装目录。无需继续保留预览配置时，可再移除 `%LOCALAPPDATA%\CodexEclipseLauncher`。
+
+## 画面和配乐
+
+- `cinema.js` 负责时间轴、镜头、海面、星轨、眼睑、光效、手绘字标和播放。它在 2.05 秒接星、3.70 秒穿过星光、9.40 秒现身、11.72 秒切向近景、13.85 秒点亮字标。片尾的星光、呼吸、眨眼和手臂动作有各自的相位。
+- `art/rig.js` 为三套原画分配深度和关节权重，通过 WebGL 2 投影颈部、前臂、翼根和衣摆。离线预览由 `art/textures.js` 提供原始 PNG 数据，替换角色原画后运行 `node tools/rig-assets.cjs`。没有 WebGL 时仍可直接播放三份成片。
+- `animation.html` 会根据播放窗口选片。宽高比在 1.68 到 1.88 之间会使用标准版，超过 1.88 且不超过 2.07 则使用宽屏版。其他比例、播放中切换画幅或视频不可用时，启动器会改用自适应画布。地址末尾加 `?live=1` 可直接看实时版本。
+- 两版共用同一条 17.6 秒时间轴和配乐。快速运镜处对三个相近时刻的画面加权合成。近景使用同一个中心构图，宽屏两边各多显示 120 像素。尾景文件缺失或解码失败时自动切换为实时绘制，性能取决于显卡。
+- 大屏播放优先使用浏览器的视频渲染。若检测到连续一段时间掉帧较多，播放器会在原片尺寸下读取视频帧，再用较省资源的方式放大。极细的线条可能略有锯齿，配乐和播放进度保持不变。
+- `score.wav` 为 44.1 kHz、16 位立体声。合成源码在 `tools/music/compose.py`。主和弦在 9.40 秒进入，13.85 秒的晶体音对应星芒落定。尾景没有音轨。
+- 重新导出请参见[离线导出说明](tools/capture/README.md)。启动器和浏览器测试脚本位于 `tools/launcher`。

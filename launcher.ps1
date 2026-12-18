@@ -8,8 +8,8 @@ $ErrorActionPreference = 'Stop'
 $appId = 'OpenAI.Codex_2p2nqsd0c76g0!App'
 $animationPath = Join-Path $PSScriptRoot 'animation.html'
 $edgePath = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
-$profilePath = Join-Path $env:LOCALAPPDATA 'CodexStartupEffect\EdgeProfile'
-$logPath = Join-Path $env:LOCALAPPDATA 'CodexStartupEffect\launcher.log'
+$profilePath = Join-Path $env:LOCALAPPDATA 'CodexEclipseLauncher\EdgeProfile'
+$logPath = Join-Path $env:LOCALAPPDATA 'CodexEclipseLauncher\launcher.log'
 function Write-LaunchLog([string]$message) {
     try {
         $folder = Split-Path -Parent $logPath
@@ -27,7 +27,7 @@ function Open-Codex {
 function Find-CodexTarget([IntPtr]$preferredHandle) {
     # Keep the selected window while the overlay has focus; when a Codex
     # window is in the foreground, prefer its process over other open windows.
-    $candidates = @(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue | Where-Object {
+    $candidates = @(Get-Process -Name ChatGPT,Codex -ErrorAction SilentlyContinue | Where-Object {
         $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.Path -like '*\WindowsApps\OpenAI.Codex_*' -and
         [CodexStartupWindow]::IsWindowVisible($_.MainWindowHandle) -and -not [CodexStartupWindow]::IsIconic($_.MainWindowHandle)
     })
@@ -82,16 +82,18 @@ $readyJob = $null
 $readyWindowHandle = [IntPtr]::Zero
 $target = $null
 try {
-    $mutex = New-Object System.Threading.Mutex($false, 'Local\CodexStartupEffectLauncher')
+    $mutex = New-Object System.Threading.Mutex($false, 'Local\CodexEclipseLauncher')
     try { $ownsMutex = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $ownsMutex = $true }
     if (-not $ownsMutex) { Write-LaunchLog 'Another launch is already running'; return }
     Write-LaunchLog "Launch started; preview=$Preview"
 
-    if (-not (Test-Path -LiteralPath $animationPath -PathType Leaf)) {
-        throw "Animation file not found: $animationPath"
+    foreach ($file in @($animationPath, (Join-Path $PSScriptRoot 'cinema.js'))) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+            throw "动画文件缺失，请完整解压后重新打开。$file"
+        }
     }
     if (-not (Test-Path -LiteralPath $edgePath -PathType Leaf)) {
-        throw "Microsoft Edge not found: $edgePath"
+        throw "找不到 Microsoft Edge。$edgePath"
     }
     New-Item -ItemType Directory -Path $profilePath -Force | Out-Null
     $uri = ([System.Uri]$animationPath).AbsoluteUri + '?launcher=1'
@@ -468,8 +470,11 @@ public static class CodexPreviewWindow {
         } while ([DateTime]::UtcNow -lt $windowDeadline)
         if ($edge.MainWindowHandle -ne [IntPtr]::Zero) { [CodexPreviewWindow]::MakeBorderless($edge.MainWindowHandle) }
     }
-    $limit = if ($Preview) { [Math]::Min(24, [Math]::Max(1, $TimeoutSeconds)) } else { [Math]::Max(1, $TimeoutSeconds) }
-    $deadline = [DateTime]::UtcNow.AddSeconds($limit)
+    # An interactive preview remains open until Esc, Exit, or window close.
+    # Explicit timeouts and the startup watchdog still apply.
+    $deadline = if ($Preview -and -not $PSBoundParameters.ContainsKey('TimeoutSeconds')) {
+        [DateTime]::MaxValue
+    } else { [DateTime]::UtcNow.AddSeconds([Math]::Max(1, $TimeoutSeconds)) }
     $borderless = -not $Preview
     $wasTopmost = $true
     $finishedAt = $null
@@ -507,7 +512,7 @@ public static class CodexPreviewWindow {
                 if ($null -ne $finishedAt -and $null -ne $readyJob -and $readyJob.State -eq 'Completed' -and $target -and $target.MainWindowHandle -eq $readyWindowHandle) {
                     $ready = (Receive-Job -Job $readyJob -Keep | Select-Object -Last 1) -eq $true
                 }
-                $playbackStalled = $null -eq $finishedAt -and [DateTime]::UtcNow -ge $revealedAt.AddSeconds(22)
+                $playbackStalled = $null -eq $finishedAt -and [DateTime]::UtcNow -ge $revealedAt.AddSeconds(27)
                 $waitingExpired = $null -ne $finishedAt -and [DateTime]::UtcNow -ge $finishedAt.AddSeconds(15)
                 if ($playbackStalled -or $waitingExpired -or ($null -ne $finishedAt -and $ready -and $target -and $target.Responding)) {
                         Write-LaunchLog "Transition: ready=$ready stalled=$playbackStalled waitExpired=$waitingExpired"
@@ -542,6 +547,8 @@ public static class CodexPreviewWindow {
                 }
             } catch { }
         } elseif ($Preview -and $edge.MainWindowHandle -ne [IntPtr]::Zero) {
+            # Escape can request a graceful close even if Edge denied window.close().
+            if ($edge.MainWindowTitle -eq 'CodexAnimationExit') { break }
             if (([CodexPreviewWindow]::GetWindowLong($edge.MainWindowHandle, -16) -band 0x00C00000) -ne 0) {
                 [CodexPreviewWindow]::MakeBorderless($edge.MainWindowHandle)
             }
@@ -561,7 +568,7 @@ public static class CodexPreviewWindow {
         Open-Codex
     } elseif ($Preview) {
         Add-Type -AssemblyName PresentationFramework
-        [System.Windows.MessageBox]::Show($_.Exception.Message, 'Codex animation preview') | Out-Null
+        [System.Windows.MessageBox]::Show($_.Exception.Message, 'Codex 白龙·星蚀 预览') | Out-Null
     }
 } finally {
     if ($null -ne $readyJob) { Remove-Job -Job $readyJob -Force -ErrorAction SilentlyContinue }

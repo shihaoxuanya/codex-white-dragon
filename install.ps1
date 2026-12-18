@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'CodexWhiteDragon'),
+    [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'CodexEclipse'),
     [string]$DesktopPath = [Environment]::GetFolderPath('DesktopDirectory'),
     [switch]$Quiet
 )
@@ -9,23 +9,28 @@ function Notify([string]$message, [bool]$failed = $false) {
     if ($Quiet) { Write-Output $message; return }
     Add-Type -AssemblyName System.Windows.Forms
     $kind = if ($failed) { [System.Windows.Forms.MessageBoxIcon]::Error } else { [System.Windows.Forms.MessageBoxIcon]::Information }
-    [void][System.Windows.Forms.MessageBox]::Show($message, 'Codex 白龙启动', [System.Windows.Forms.MessageBoxButtons]::OK, $kind)
+    [void][System.Windows.Forms.MessageBox]::Show($message, 'Codex 白龙·星蚀', [System.Windows.Forms.MessageBoxButtons]::OK, $kind)
 }
 
 try {
     $payload = @(
         'Start-Codex-Animation.vbs', 'Preview-Animation.vbs', 'launcher.ps1', 'animation.html',
-        'celestial-background.png', 'character-before.png', 'character-dragon.png', 'white-dragon-icon.ico'
+        'cinema.js', 'score.wav', 'white-dragon-icon.ico'
     )
     foreach ($name in $payload) {
         if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $name) -PathType Leaf)) {
             throw "缺少文件：$name。请先完整解压下载的项目文件。"
         }
     }
+    $art = Join-Path $PSScriptRoot 'art'
+    if (-not (Test-Path -LiteralPath $art -PathType Container) -or
+        -not (Get-ChildItem -LiteralPath $art -Recurse -File | Select-Object -First 1)) {
+        throw '找不到画面素材，请完整解压并保留 art 文件夹。'
+    }
     if (-not (Test-Path -LiteralPath $DesktopPath -PathType Container)) { throw '找不到桌面文件夹。' }
     $requestedRoot = [IO.Path]::GetFullPath($InstallRoot)
-    $markerName = '.codex-white-dragon-install'
-    $markerValue = 'CodexWhiteDragonInstaller-v1'
+    $markerName = '.codex-eclipse-install'
+    $markerValue = 'CodexEclipseInstaller-v1'
     $root = $requestedRoot
     $suffix = 1
     while (Test-Path -LiteralPath $root) {
@@ -43,18 +48,26 @@ try {
     $version = Join-Path $versions ([guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $version -Force | Out-Null
     foreach ($name in $payload) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $version $name) }
+    # Video is an optional accelerator. The responsive canvas works on its own.
+    foreach ($cut in 'Codex-Eclipse.mp4','Codex-Eclipse-Wide.mp4','Codex-Eclipse-Coda.mp4') {
+        $film = Join-Path $PSScriptRoot $cut
+        if (Test-Path -LiteralPath $film -PathType Leaf) {
+            Copy-Item -LiteralPath $film -Destination $version
+        }
+    }
+    Copy-Item -LiteralPath $art -Destination $version -Recurse
 
     $shell = New-Object -ComObject WScript.Shell
     $wscriptPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
     $launchFile = Join-Path $version 'Start-Codex-Animation.vbs'
-    $linkBase = 'Codex 白龙启动'
+    $linkBase = 'Codex 白龙·星蚀'
     $link = Join-Path $DesktopPath ($linkBase + '.lnk')
     $i = 1
     while (Test-Path -LiteralPath $link) {
         $existing = $shell.CreateShortcut($link)
-        $args = $existing.Arguments
+        $existingArgs = $existing.Arguments
         $owned = $false
-        if ($existing.TargetPath -ieq $wscriptPath -and $args -match '^"([^"]+)"$') {
+        if ($existing.TargetPath -ieq $wscriptPath -and $existingArgs -match '^"([^"]+)"$') {
             try {
                 $oldTarget = [IO.Path]::GetFullPath($Matches[1])
                 $prefix = [IO.Path]::GetFullPath($versions).TrimEnd('\') + '\'
@@ -70,7 +83,7 @@ try {
     $shortcut.Arguments = '"' + $launchFile + '"'
     $shortcut.WorkingDirectory = $version
     $shortcut.IconLocation = (Join-Path $version 'white-dragon-icon.ico') + ',0'
-    $shortcut.Description = '播放白龙变身动画并启动 Codex'
+    $shortcut.Description = '播放《白龙·星蚀》并启动 Codex'
     $shortcut.Save()
     Notify "安装完成！`n`n桌面快捷方式：$([IO.Path]::GetFileName($link))`n安装目录：$root`n`n双击桌面快捷方式即可使用。"
 } catch {

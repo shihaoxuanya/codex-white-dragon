@@ -11,7 +11,7 @@ manifest = [
     "Install-Codex.vbs", "install.ps1", "launcher.ps1", "Preview-Animation.vbs",
     "Start-Codex-Animation.vbs", "score.wav", "white-dragon-icon.ico",
     "art/dawn.png", "art/dragoness.png", "art/eclipse.svg", "art/horizon.png",
-    "art/iris.png", "art/tempest.png", "art/welcome.png",
+    "art/iris.png", "art/tempest.png", "art/welcome.png", "art/eclipse-portrait.png",
     "tools/icon.cjs", "tools/music/compose.py", "tools/launcher/browser.cjs",
     "tools/launcher/Test-EclipseLauncher.ps1", "tools/capture/render.cjs",
     "tools/capture/splice.py", "tools/capture/continuity.cjs", "tools/rig-assets.cjs", "tools/capture/motion.py", "tools/capture/README.md", "tools/package.py"

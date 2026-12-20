@@ -4,7 +4,7 @@
 
 ![白龙·星蚀成片预览](Eclipse-Preview.png)
 
-[标准版](Codex-Eclipse.mp4) · [宽屏版](Codex-Eclipse-Wide.mp4) · [循环尾景](Codex-Eclipse-Coda.mp4) · [新旧版原速对比](Transition-Compare.mp4)
+[标准版](Codex-Eclipse.mp4) · [宽屏版](Codex-Eclipse-Wide.mp4) · [循环尾景](Codex-Eclipse-Coda.mp4) · [新旧版原速对比](Transition-Compare.mp4) · [桌面图标](white-dragon-icon.ico) · [头像原图](art/eclipse-portrait.png)
 
 ## 先看成片
 
@@ -18,9 +18,11 @@
 | 创建独立桌面快捷方式「Codex 白龙·星蚀」 | `Install-Codex.vbs` |
 | 在浏览器中看自适应动画 | `animation.html` |
 
-使用启动器前请先完整解压，保留 `art` 文件夹和文件名。画面包含推镜和局部强光。网页和启动器遵循系统“减少动态效果”设置，启用时保留静止海报。单个 MP4 文件有固定长度，要看主片自动接上循环尾景，请用预览或打开网页。
+使用启动器前请先完整解压，保留 `art` 文件夹和文件名。画面包含推镜和局部强光。桌面启动和预览都会直接播放完整动画。单独打开网页时，若系统启用“减少动态效果”，网页会先显示静止海报，按 R 即可播放。单个 MP4 文件有固定长度，要看主片自动接上循环尾景，请用预览或打开网页。
 
-预览时按空格暂停或继续，按 M 静音，按 R 重播，按 Esc 退出。移动鼠标可唤回按钮。单独预览会一直播放尾景，直到退出或重播。直接在浏览器中打开时还可按 F 切换全屏。若浏览器拦截自动播放声音，点击「开启声音」，再按 R 即可从头听。
+每次打开时默认播放主片配乐，按 M 可切换本次静音状态。播放时不显示按钮、快捷键提示或鼠标指针。若浏览器拦截了自动播放的声音，点击画面或按 M 即可恢复声音。
+
+预览时按空格暂停或继续，按 End 进入尾景，按 R 重播，按 Esc 退出。单独预览会一直播放尾景，直到退出或重播。直接在浏览器中打开时还可按 F 切换全屏。
 
 正式启动时按 Esc 可直接进入动态尾景。主片结束且 Codex 就绪后会立即开始淡入应用，无需等待尾景播满一轮。启动耗时会随设备状态变化。预览时不会启动 Codex。
 
@@ -36,7 +38,7 @@
 
 启动器针对默认安装位置的 Microsoft Edge、Windows PowerShell、Windows Script Host 和 Microsoft Store 版 Codex 设计。安装会把运行文件放到 `%LOCALAPPDATA%\CodexEclipse\Versions` 的独立子目录，并在桌面创建新快捷方式。若遇到其他程序的同名路径会自动使用编号。旧版「Codex 白龙启动」和官方入口保持原样。
 
-启动器使用独立的 Edge 配置目录，以最大化窗口显示 Codex。它通过 Windows 辅助功能检测编辑框是否可用，不读取输入内容。动画窗口无法按时就绪或当前焦点已切换到其他应用时，启动器会优先让出桌面。故障日志位于 `%LOCALAPPDATA%\CodexEclipseLauncher\launcher.log`。入口脚本只在本次 PowerShell 进程内使用 `-ExecutionPolicy Bypass`。
+启动器使用独立的 Edge 配置目录，遇到仍被上次进程占用的目录会切换到空闲目录。启动动画与 Codex 同时加载。若 Codex 窗口尚未出现，动画先在启动时鼠标所在的屏幕播放，启动器会继续查找并最大化 Codex 窗口。启动器通过 Windows 辅助功能检测编辑框是否可用，不读取输入内容。没有可识别编辑框时，主片结束后可切换到已稳定显示且响应正常的应用窗口。动画窗口无法按时就绪或当前焦点已切换到其他应用时，启动器会优先让出桌面。故障日志位于 `%LOCALAPPDATA%\CodexEclipseLauncher\launcher.log`。入口脚本只在本次 PowerShell 进程内使用 `-ExecutionPolicy Bypass`。
 
 如需移除，先关闭动画，删除本版快捷方式和安装成功时提示的独立安装目录。无需继续保留预览配置时，可再移除 `%LOCALAPPDATA%\CodexEclipseLauncher`。
 

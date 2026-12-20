@@ -51,9 +51,18 @@ foreach ($expected in 'animation.html','cinema.js','score.wav','launcher.ps1','S
 Assert-Launcher ($install.Contains('Copy-Item -LiteralPath $art -Destination $version -Recurse')) 'Missing art folder copy.'
 Assert-Launcher ($install.Contains("'Codex-Eclipse.mp4'") -and $install.Contains("'Codex-Eclipse-Wide.mp4'") -and $install.Contains("'Codex-Eclipse-Coda.mp4'") -and $install.Contains('if (Test-Path -LiteralPath $film -PathType Leaf)') -and $install.Contains('Copy-Item -LiteralPath $film -Destination $version')) 'Missing optional video copy.'
 Assert-Launcher ($install.Contains("'.codex-eclipse-install'") -and $install.Contains("'CodexEclipse'")) 'Installer ownership mismatch.'
-foreach ($flag in '?launcher=1','&preview=1','&wait=1','CodexAnimationReady','CodexAnimationPrepared','CodexAnimationArmed','CodexAnimationFinished','CodexAnimationExit') {
+foreach ($flag in '?launcher=1','&preview=1','&wait=1','CodexAnimationReady','CodexAnimationPrepared','CodexAnimationArmed','CodexAnimationPlaying','CodexAnimationAudioBlocked','CodexAnimationFinished','CodexAnimationExit') {
     Assert-Launcher ($launcher.Contains($flag)) "Missing launcher signal: $flag"
 }
+# Desktop playback is independent of app discovery and remembered browser state.
+Assert-Launcher ($launcher.Contains('--autoplay-policy=no-user-gesture-required')) 'Missing desktop autoplay policy.'
+Assert-Launcher ($launcher.Contains('$null -ne $handle -and $handle -ne [IntPtr]::Zero') -and $launcher.Contains('if ($process.HasExited) { break }')) 'Guard the window handle before passing it to Win32.'
+Assert-Launcher ($launcher.Contains('MonitorFromPoint') -and $launcher.Contains('::MonitorBounds([IntPtr]::Zero')) 'A launch monitor is required when the app is late.'
+Assert-Launcher ($launcher.Contains('CodexEclipsePreview') -and $launcher.Contains('CodexEclipseLauncher')) 'The preview must not hold the startup mutex.'
+$player = [IO.File]::ReadAllText((Join-Path $Root 'cinema.js'))
+$html = [IO.File]::ReadAllText((Join-Path $Root 'animation.html'))
+Assert-Launcher (-not $player.Contains('codexEclipse.muted')) 'Never persist or inherit a mute between launches.'
+Assert-Launcher ($html -notmatch '<(button|nav)\b|<(audio|video)\b[^>]*\scontrols\b') 'Do not overlay controls on the animation.'
 if ($CheckPackage) {
     foreach ($file in $files) {
         Assert-Launcher ((Get-Item -LiteralPath (Join-Path $Root $file)).Length -gt 0) "Empty file: $file"

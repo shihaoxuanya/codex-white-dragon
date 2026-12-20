@@ -8,7 +8,8 @@ $ErrorActionPreference = 'Stop'
 $appId = 'OpenAI.Codex_2p2nqsd0c76g0!App'
 $animationPath = Join-Path $PSScriptRoot 'animation.html'
 $edgePath = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
-$profilePath = Join-Path $env:LOCALAPPDATA 'CodexEclipseLauncher\EdgeProfile'
+$profileBase = Join-Path $env:LOCALAPPDATA 'CodexEclipseLauncher\EdgeProfile'
+if ($Preview) { $profileBase += '-Preview' }
 $logPath = Join-Path $env:LOCALAPPDATA 'CodexEclipseLauncher\launcher.log'
 function Write-LaunchLog([string]$message) {
     try {
@@ -24,12 +25,62 @@ function Write-LaunchLog([string]$message) {
 function Open-Codex {
     Start-Process -FilePath 'explorer.exe' -ArgumentList "shell:AppsFolder\$appId" | Out-Null
 }
-function Find-CodexTarget([IntPtr]$preferredHandle) {
+function Start-EclipseWindow([string[]]$options) {
+    # Chromium forwards a launch to the process already using a profile, then
+    # exits without a window. Reuse only idle animation profiles. The mutex
+    # serializes launches and the second attempt covers a race during shutdown.
+    $busy = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='msedge.exe' AND CommandLine LIKE '%CodexEclipseLauncher%'" -Property CommandLine -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.CommandLine })
+    $slot = 0
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        do {
+            $slot++
+            $profile = if ($slot -eq 1) { $profileBase } else { "$profileBase-$slot" }
+            $pattern = '(?i)--user-data-dir="?'+[regex]::Escape($profile)+'(?:"|\s|$)'
+        } while ($busy -match $pattern)
+        New-Item -ItemType Directory -Path $profile -Force | Out-Null
+        $argsForEdge = $options + @('--user-data-dir="' + $profile + '"')
+        $process = Start-Process -FilePath $edgePath -ArgumentList $argsForEdge -PassThru
+        $until = [DateTime]::UtcNow.AddSeconds(10)
+        do {
+            $process.Refresh()
+            if ($process.HasExited) { break }
+            $handle = $process.MainWindowHandle
+            if ($null -ne $handle -and $handle -ne [IntPtr]::Zero -and -not $process.HasExited) {
+                Write-LaunchLog "Animation window acquired; profileSlot=$slot pid=$($process.Id)"
+                return [pscustomobject]@{ Process = $process; Handle = [IntPtr]$handle }
+            }
+            Start-Sleep -Milliseconds 40
+        } while ([DateTime]::UtcNow -lt $until)
+        Write-LaunchLog "No animation window; profileSlot=$slot exited=$($process.HasExited) attempt=$attempt"
+        if (-not $process.HasExited) { $null = $process.CloseMainWindow() }
+        $process.Dispose()
+    }
+    throw 'Animation window did not appear.'
+}
+function Get-AnimationTitle {
+    $text = New-Object System.Text.StringBuilder 256
+    $null = [CodexStartupWindow]::GetWindowText($overlayHandle, $text, $text.Capacity)
+    return $text.ToString()
+}
+function Test-LaunchForeground {
+    # Hiding the overlay can temporarily activate the desktop. A mouse move
+    # there is not an Alt+Tab. Still yield to a different foreground app.
+    $active = [CodexStartupWindow]::GetForegroundWindow()
+    if ($active -eq [IntPtr]::Zero -or $active -eq $overlayHandle -or $active -eq $launchWindow -or
+        [CodexStartupWindow]::IsDesktop($active)) { return $true }
+    $activePid = [uint32]0
+    $null = [CodexStartupWindow]::GetWindowThreadProcessId($active, [ref]$activePid)
+    if ($target -and $activePid -eq $target.Id) { return $true }
+    $activeProcess = Get-Process -Id $activePid -ErrorAction SilentlyContinue
+    return ($activeProcess.ProcessName -in @('ChatGPT','Codex') -and $activeProcess.Path -like '*\WindowsApps\OpenAI.Codex_*')
+}
+function Find-CodexTarget([IntPtr]$preferredHandle, [switch]$IncludeMinimized) {
     # Keep the selected window while the overlay has focus; when a Codex
     # window is in the foreground, prefer its process over other open windows.
     $candidates = @(Get-Process -Name ChatGPT,Codex -ErrorAction SilentlyContinue | Where-Object {
-        $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.Path -like '*\WindowsApps\OpenAI.Codex_*' -and
-        [CodexStartupWindow]::IsWindowVisible($_.MainWindowHandle) -and -not [CodexStartupWindow]::IsIconic($_.MainWindowHandle)
+        $null -ne $_.MainWindowHandle -and $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.Path -like '*\WindowsApps\OpenAI.Codex_*' -and
+        [CodexStartupWindow]::IsWindowVisible($_.MainWindowHandle) -and ($IncludeMinimized -or -not [CodexStartupWindow]::IsIconic($_.MainWindowHandle))
     })
     if ($candidates.Count -eq 0) { return $null }
     $foregroundPid = [uint32]0
@@ -82,8 +133,11 @@ $readyJob = $null
 $readyWindowHandle = [IntPtr]::Zero
 $target = $null
 try {
-    $mutex = New-Object System.Threading.Mutex($false, 'Local\CodexEclipseLauncher')
-    try { $ownsMutex = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $ownsMutex = $true }
+    # Let a new launch follow a just-finished fade while Edge releases the
+    # profile. An intentionally open preview must never block a real launch.
+    $mutexName = if ($Preview) { 'Local\CodexEclipsePreview' } else { 'Local\CodexEclipseLauncher' }
+    $mutex = New-Object System.Threading.Mutex($false, $mutexName)
+    try { $ownsMutex = $mutex.WaitOne(1800) } catch [System.Threading.AbandonedMutexException] { $ownsMutex = $true }
     if (-not $ownsMutex) { Write-LaunchLog 'Another launch is already running'; return }
     Write-LaunchLog "Launch started; preview=$Preview"
 
@@ -95,12 +149,10 @@ try {
     if (-not (Test-Path -LiteralPath $edgePath -PathType Leaf)) {
         throw "找不到 Microsoft Edge。$edgePath"
     }
-    New-Item -ItemType Directory -Path $profilePath -Force | Out-Null
     $uri = ([System.Uri]$animationPath).AbsoluteUri + '?launcher=1'
     if ($Preview) { $uri += '&preview=1' } else { $uri += '&wait=1' }
     $arguments = @(
         "--app=`"$uri`"",
-        "--user-data-dir=`"$profilePath`"",
         '--disable-background-mode',
         '--disable-backgrounding-occluded-windows',
         '--disable-renderer-backgrounding',
@@ -111,10 +163,7 @@ try {
     )
     if (-not $Preview) { $arguments += @('--window-position=-32000,-32000', '--start-minimized') } else { $arguments += '--start-fullscreen' }
     if (-not $Preview) {
-        # Compile window helpers before starting Edge, to minimize the time
-        # between creation of the off-screen window and hiding it.
-        try {
-            Add-Type -TypeDefinition @'
+        Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class CodexStartupWindow {
@@ -123,11 +172,20 @@ public static class CodexStartupWindow {
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
     [DllImport("user32.dll", CharSet=CharSet.Auto)] static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
     [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr window, uint key, byte alpha, uint flags);
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Point point, uint flags);
     static Rect lastMonitor; static bool haveMonitor;
     public static bool MonitorBounds(IntPtr window, out Rect bounds) {
         var info = new MonitorInfo(); info.Size = Marshal.SizeOf(typeof(MonitorInfo));
         if (window != IntPtr.Zero && IsWindow(window) && GetMonitorInfo(MonitorFromWindow(window, 2), ref info)) {
             lastMonitor = info.Monitor; haveMonitor = true;
+        }
+        if (!haveMonitor) {
+            Point cursor;
+            if (GetCursorPos(out cursor) && GetMonitorInfo(MonitorFromPoint(cursor, 2), ref info)) {
+                lastMonitor = info.Monitor; haveMonitor = true;
+            }
         }
         bounds = lastMonitor; return haveMonitor;
     }
@@ -152,6 +210,7 @@ public static class CodexStartupWindow {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, System.Text.StringBuilder text, int size);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", EntryPoint="GetWindowLongW")] public static extern int GetWindowLong(IntPtr window, int index);
@@ -159,11 +218,11 @@ public static class CodexStartupWindow {
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Rect rect, int size);
-    [StructLayout(LayoutKind.Sequential)] struct LastInputInfo { public uint Size, Time; }
-    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInputInfo info);
-    public static uint LastInputTick() {
-        var info = new LastInputInfo(); info.Size = (uint)Marshal.SizeOf(typeof(LastInputInfo));
-        return GetLastInputInfo(ref info) ? info.Time : 0;
+    public static bool IsDesktop(IntPtr window) {
+        var name = new System.Text.StringBuilder(64);
+        GetClassName(window, name, name.Capacity);
+        string cls = name.ToString();
+        return cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd";
     }
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
@@ -259,163 +318,73 @@ public static class CodexStartupWindow {
     }
 }
 '@
-            # The host may already have a process-wide DPI setting. Set this
-            # thread's context explicitly so GetWindowRect/SetWindowPos use the
-            # same physical coordinates as DWM, including on mixed-DPI screens.
-            try { $null = [CodexStartupWindow]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch { }
-            try { $null = [CodexStartupWindow]::SetThreadDpiAwarenessContext([IntPtr](-4)) } catch { }
-            $edge = Start-Process -FilePath $edgePath -ArgumentList $arguments -PassThru
-            $windowDeadline = [DateTime]::UtcNow.AddSeconds(8)
-            do {
-                $edge.Refresh()
-                if ($edge.MainWindowHandle -ne [IntPtr]::Zero -or $edge.HasExited) { break }
-                Start-Sleep -Milliseconds 50
-            } while ([DateTime]::UtcNow -lt $windowDeadline)
-            $overlayHandle = $edge.MainWindowHandle
-            if ($overlayHandle -eq [IntPtr]::Zero) { throw 'Animation window did not appear.' }
-            $null = [CodexStartupWindow]::ShowWindow($overlayHandle, 0)
-            if ([CodexStartupWindow]::IsWindowVisible($overlayHandle)) { throw 'Animation window could not be hidden.' }
-        } catch {
-            if ($null -ne $edge -and -not $edge.HasExited) {
-                if ($overlayHandle -and $overlayHandle -ne [IntPtr]::Zero) { $null = [CodexStartupWindow]::PostMessage($overlayHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
-                else { $edge.Kill() }
-            }
-            throw
-        }
+        try { $null = [CodexStartupWindow]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch { }
+        try { $null = [CodexStartupWindow]::SetThreadDpiAwarenessContext([IntPtr](-4)) } catch { }
+        $launchWindow = [CodexStartupWindow]::GetForegroundWindow()
+        $screen = New-Object CodexStartupWindow+Rect
+        if (-not [CodexStartupWindow]::MonitorBounds([IntPtr]::Zero, [ref]$screen)) { throw 'Cannot locate launch monitor.' }
+        $window = Start-EclipseWindow $arguments
+        $edge = $window.Process
+        $overlayHandle = $window.Handle
+        if (-not [CodexStartupWindow]::IsWindow($overlayHandle)) { throw 'Animation window closed before setup.' }
+        $null = [CodexStartupWindow]::ShowWindow($overlayHandle, 0)
+        if ([CodexStartupWindow]::IsWindowVisible($overlayHandle)) { throw 'Animation window could not be hidden.' }
+
         Open-Codex
         $codexRequested = $true
-        Write-LaunchLog 'Codex requested; waiting for window and decoded animation'
-        # Do not reveal a default Edge window or start the sequence until both
-        # the HTML is listening and the actual Codex window can be aligned.
-        $revealDeadline = [DateTime]::UtcNow.AddSeconds(30)
-        $revealed = $false
-        $viewportPrimed = $false
+        Write-LaunchLog 'Codex requested; preparing animation independently'
+        $until = [DateTime]::UtcNow.AddSeconds(15)
         do {
-            $edge.Refresh()
-            if ($edge.HasExited -or -not [CodexStartupWindow]::IsWindow($overlayHandle)) { break }
-            $title = New-Object System.Text.StringBuilder 256
-            $null = [CodexStartupWindow]::GetWindowText($overlayHandle, $title, $title.Capacity)
-            $target = Find-CodexTarget $(if ($target) { $target.MainWindowHandle } else { [IntPtr]::Zero })
-            if ($target -and $title.ToString() -in @('CodexAnimationReady','CodexAnimationPrepared')) {
-                # Start the independent accessibility probe while the scene
-                # is still invisible, avoiding process startup during playback.
-                if ($null -eq $readyJob) {
-                    try { $readyWindowHandle = $target.MainWindowHandle; $readyJob = Start-ReadinessCheck $readyWindowHandle } catch { $readyJob = $null }
-                }
-                $foregroundProcessId = [uint32]0
-                $foreground = [CodexStartupWindow]::GetForegroundWindow()
-                $foregroundThread = [CodexStartupWindow]::GetWindowThreadProcessId($foreground, [ref]$foregroundProcessId)
-                # Never surface the overlay over an unrelated application.
-                if ($foregroundProcessId -eq $target.Id -or ($viewportPrimed -and $foreground -eq $overlayHandle)) {
-                    [CodexStartupWindow]::MakeBorderless($overlayHandle)
-                    # Keep the Chromium surface invisible even if its region changes during startup.
-                    if (-not [CodexStartupWindow]::SetOpacity($overlayHandle, 0)) { throw 'Cannot hide animation during preparation.' }
-                    if (-not $viewportPrimed) { $viewportPrimed = [CodexStartupWindow]::PrimeViewport($overlayHandle) }
-                    if ([CodexStartupWindow]::Align($overlayHandle, $target.MainWindowHandle, $true, $true)) {
-                        # Crossing from the off-screen monitor to a scaled
-                        # display can make Edge resize itself after the first
-                        # SetWindowPos. Correct and verify while still hidden.
-                        $stableDeadline = [DateTime]::UtcNow.AddSeconds(15)
-                        $stableSamples = 0
-                        $sceneStarted = $false
-                        do {
-                            Start-Sleep -Milliseconds 100
-                            # Reacquire the target because startup may replace its window.
-                            $candidate = Find-CodexTarget $(if ($target) { $target.MainWindowHandle } else { [IntPtr]::Zero })
-                            if ($candidate -and $candidate.MainWindowHandle -ne $target.MainWindowHandle) {
-                                Write-LaunchLog 'Codex startup window changed; reacquiring target'
-                                $target = $candidate
-                                $stableSamples = 0
-                                if ($null -ne $readyJob) { Remove-Job -Job $readyJob -Force -ErrorAction SilentlyContinue; $readyJob = $null }
-                                try { $readyWindowHandle = $target.MainWindowHandle; $readyJob = Start-ReadinessCheck $readyWindowHandle } catch { $readyJob = $null }
-                            } elseif ($candidate) { $target = $candidate }
-                            if ([CodexStartupWindow]::Matches($overlayHandle, $target.MainWindowHandle)) {
-                                $stableSamples++
-                            } else {
-                                $stableSamples = 0
-                                $null = [CodexStartupWindow]::Align($overlayHandle, $target.MainWindowHandle, $false, $true)
-                            }
-                            $sceneTitle = New-Object System.Text.StringBuilder 256
-                            $null = [CodexStartupWindow]::GetWindowText($overlayHandle, $sceneTitle, $sceneTitle.Capacity)
-                            $sceneStarted = $sceneTitle.ToString() -eq 'CodexAnimationPrepared'
-                        } while (($stableSamples -lt 3 -or -not $sceneStarted) -and [DateTime]::UtcNow -lt $stableDeadline)
-                        $currentForeground = [CodexStartupWindow]::GetForegroundWindow()
-                        $currentForegroundPid = [uint32]0
-                        $null = [CodexStartupWindow]::GetWindowThreadProcessId($currentForeground, [ref]$currentForegroundPid)
-                        $stillInLaunch = $currentForegroundPid -eq $target.Id -or $currentForeground -eq $overlayHandle
-                        if ($stableSamples -ge 3 -and $sceneStarted -and $stillInLaunch -and [CodexStartupWindow]::ReleaseViewport($overlayHandle)) {
-                            # Hide and wait for the page to acknowledge the transition;
-                            # only the subsequent show starts animation and sound.
-                            # Hiding the foreground Edge window may itself cause
-                            # Windows to activate another window. Only treat this as
-                            # a user switch if new input occurred during the handoff.
-                            $beforeHidePid = [uint32]0
-                            $beforeHide = [CodexStartupWindow]::GetForegroundWindow()
-                            $null = [CodexStartupWindow]::GetWindowThreadProcessId($beforeHide, [ref]$beforeHidePid)
-                            if ($beforeHide -ne $overlayHandle -and $beforeHidePid -ne $target.Id) {
-                                Write-LaunchLog 'Reveal cancelled because foreground changed before handoff'
-                                return
-                            }
-                            $inputBeforeHide = [CodexStartupWindow]::LastInputTick()
-                            $null = [CodexStartupWindow]::ShowWindow($overlayHandle, 0)
-                            $armDeadline = [DateTime]::UtcNow.AddSeconds(3)
-                            $armed = $false
-                            do {
-                                Start-Sleep -Milliseconds 50
-                                $armTitle = New-Object System.Text.StringBuilder 256
-                                $null = [CodexStartupWindow]::GetWindowText($overlayHandle, $armTitle, $armTitle.Capacity)
-                                $armed = $armTitle.ToString() -eq 'CodexAnimationArmed'
-                            } while (-not $armed -and [DateTime]::UtcNow -lt $armDeadline)
-                            if (-not $armed) { throw 'Animation did not acknowledge reveal.' }
-                            $afterHidePid = [uint32]0
-                            $afterHide = [CodexStartupWindow]::GetForegroundWindow()
-                            $null = [CodexStartupWindow]::GetWindowThreadProcessId($afterHide, [ref]$afterHidePid)
-                            $inputAfterHide = [CodexStartupWindow]::LastInputTick()
-                            if ($afterHide -ne $overlayHandle -and $afterHidePid -ne $target.Id -and ($inputBeforeHide -eq 0 -or $inputAfterHide -eq 0 -or $inputAfterHide -ne $inputBeforeHide)) {
-                                Write-LaunchLog "Reveal cancelled after foreground and user input changed; foregroundPid=$afterHidePid targetPid=$($target.Id)"
-                                return
-                            }
-                            if ($afterHide -ne $overlayHandle -and $afterHidePid -ne $target.Id) {
-                                Write-LaunchLog "System changed foreground while hiding animation; continuing without new user input"
-                            }
-                            if (-not [CodexStartupWindow]::SetOpacity($overlayHandle, 255)) { throw 'Cannot reveal animation.' }
-                            $null = [CodexStartupWindow]::ShowWindow($overlayHandle, 8)
-                            if ([CodexStartupWindow]::IsWindow($target.MainWindowHandle)) { $null = [CodexStartupWindow]::ShowWindow($target.MainWindowHandle, 3) }
-                            $focusPid = [uint32]0
-                            $focusThread = [CodexStartupWindow]::GetWindowThreadProcessId([CodexStartupWindow]::GetForegroundWindow(), [ref]$focusPid)
-                            [CodexStartupWindow]::FocusAnimation($overlayHandle, $focusThread)
-                            $revealed = $true
-                            Write-LaunchLog 'Animation revealed'
-                            break
-                        }
-                        Write-LaunchLog "Animation reveal failed: stableSamples=$stableSamples sceneStarted=$sceneStarted stillInLaunch=$stillInLaunch"
-                        $viewRect = New-Object CodexStartupWindow+Rect
-                        $screenRect = New-Object CodexStartupWindow+Rect
-                        $outerRect = New-Object CodexStartupWindow+Rect
-                        $child = [CodexStartupWindow]::Viewport($overlayHandle)
-                        $null = [CodexStartupWindow]::GetWindowRect($child, [ref]$viewRect)
-                        $null = [CodexStartupWindow]::GetWindowRect($overlayHandle, [ref]$outerRect)
-                        $null = [CodexStartupWindow]::MonitorBounds($target.MainWindowHandle, [ref]$screenRect)
-                        $currentPid = [uint32]0
-                        $null = [CodexStartupWindow]::GetWindowThreadProcessId([CodexStartupWindow]::GetForegroundWindow(), [ref]$currentPid)
-                        Write-LaunchLog "Reveal geometry: view=$($viewRect.Left),$($viewRect.Top),$($viewRect.Right),$($viewRect.Bottom) outer=$($outerRect.Left),$($outerRect.Top),$($outerRect.Right),$($outerRect.Bottom) monitor=$($screenRect.Left),$($screenRect.Top),$($screenRect.Right),$($screenRect.Bottom) overlayMaximized=$([CodexStartupWindow]::IsZoomed($overlayHandle)) foregroundPid=$currentPid targetPid=$($target.Id) edgePid=$($edge.Id)"
-                        # If focus changed or alignment could not settle, do
-                        # not leave a visible overlay over another application.
-                        $null = [CodexStartupWindow]::PostMessage($overlayHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
-                        return
-                    }
-                } elseif ($viewportPrimed) {
-                    $null = [CodexStartupWindow]::PostMessage($overlayHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
-                    return
-                }
+            if ($edge.HasExited -or -not [CodexStartupWindow]::IsWindow($overlayHandle)) { throw 'Animation window closed during load.' }
+            $title = Get-AnimationTitle
+            if ($title -eq 'CodexAnimationReady') { break }
+            if ($title -eq 'CodexAnimationFinished') { throw 'Animation assets failed to load.' }
+            Start-Sleep -Milliseconds 60
+        } while ([DateTime]::UtcNow -lt $until)
+        if ($title -ne 'CodexAnimationReady') { throw 'Animation page did not become ready.' }
+
+        # Use the launch monitor immediately if Codex is still starting, in
+        # the tray or minimized. Reacquire the real window throughout playback.
+        $target = Find-CodexTarget ([IntPtr]::Zero)
+        $anchor = if ($target) { $target.MainWindowHandle } else { [IntPtr]::Zero }
+        if (-not (Test-LaunchForeground)) { Write-LaunchLog 'Yielding to another application before setup'; return }
+        [CodexStartupWindow]::MakeBorderless($overlayHandle)
+        if (-not [CodexStartupWindow]::SetOpacity($overlayHandle, 0)) { throw 'Cannot hide animation during preparation.' }
+        if (-not [CodexStartupWindow]::PrimeViewport($overlayHandle)) { throw 'Cannot prepare the animation surface.' }
+        $until = [DateTime]::UtcNow.AddSeconds(12)
+        $stable = 0
+        $aligned = $false
+        do {
+            if ($edge.HasExited -or -not [CodexStartupWindow]::IsWindow($overlayHandle)) { throw 'Animation window closed during setup.' }
+            if ($aligned -and [CodexStartupWindow]::Matches($overlayHandle, $anchor)) {
+                $stable++
+            } else {
+                $stable = 0
+                $aligned = [CodexStartupWindow]::Align($overlayHandle, $anchor, -not $aligned, $true)
             }
-            Start-Sleep -Milliseconds 100
-        } while ([DateTime]::UtcNow -lt $revealDeadline)
-        if (-not $revealed) {
-            Write-LaunchLog "Animation not revealed; edgeExited=$($edge.HasExited) title=$($title.ToString()) targetFound=$([bool]$target) foregroundPid=$foregroundProcessId targetPid=$(if ($target) { $target.Id } else { 0 })"
-            if ([CodexStartupWindow]::IsWindow($overlayHandle)) { $null = [CodexStartupWindow]::PostMessage($overlayHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
-            return
-        }
+            $title = Get-AnimationTitle
+            if ($stable -ge 3 -and $title -eq 'CodexAnimationPrepared') { break }
+            Start-Sleep -Milliseconds 65
+        } while ([DateTime]::UtcNow -lt $until)
+        if ($stable -lt 3 -or $title -ne 'CodexAnimationPrepared') { throw "Animation did not settle; stable=$stable title=$title" }
+        if (-not (Test-LaunchForeground)) { Write-LaunchLog 'Yielding to another application before reveal'; return }
+        if (-not [CodexStartupWindow]::ReleaseViewport($overlayHandle)) { throw 'Cannot expose the animation viewport.' }
+
+        # Only the final show starts the film and its soundtrack.
+        $null = [CodexStartupWindow]::ShowWindow($overlayHandle, 0)
+        $until = [DateTime]::UtcNow.AddSeconds(3)
+        do {
+            Start-Sleep -Milliseconds 35
+            $title = Get-AnimationTitle
+        } while ($title -ne 'CodexAnimationArmed' -and [DateTime]::UtcNow -lt $until)
+        if ($title -ne 'CodexAnimationArmed') { throw 'Animation did not acknowledge reveal.' }
+        if (-not (Test-LaunchForeground)) { Write-LaunchLog 'Yielding to another application at reveal'; return }
+        if (-not [CodexStartupWindow]::SetOpacity($overlayHandle, 255)) { throw 'Cannot reveal animation.' }
+        $null = [CodexStartupWindow]::ShowWindow($overlayHandle, 8)
+        $focusPid = [uint32]0
+        $focusThread = [CodexStartupWindow]::GetWindowThreadProcessId([CodexStartupWindow]::GetForegroundWindow(), [ref]$focusPid)
+        [CodexStartupWindow]::FocusAnimation($overlayHandle, $focusThread)
+        Write-LaunchLog "Animation revealed; targetFound=$([bool]$target)"
     } else {
         Add-Type -TypeDefinition @'
 using System;
@@ -461,17 +430,12 @@ public static class CodexPreviewWindow {
 '@
         try { $null = [CodexPreviewWindow]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch { }
         try { $null = [CodexPreviewWindow]::SetThreadDpiAwarenessContext([IntPtr](-4)) } catch { }
-        $edge = Start-Process -FilePath $edgePath -ArgumentList $arguments -PassThru
-        $windowDeadline = [DateTime]::UtcNow.AddSeconds(8)
-        do {
-            $edge.Refresh()
-            if ($edge.MainWindowHandle -ne [IntPtr]::Zero -or $edge.HasExited) { break }
-            Start-Sleep -Milliseconds 50
-        } while ([DateTime]::UtcNow -lt $windowDeadline)
-        if ($edge.MainWindowHandle -ne [IntPtr]::Zero) { [CodexPreviewWindow]::MakeBorderless($edge.MainWindowHandle) }
+        $window = Start-EclipseWindow $arguments
+        $edge = $window.Process
+        $overlayHandle = $window.Handle
+        [CodexPreviewWindow]::MakeBorderless($overlayHandle)
     }
-    # An interactive preview remains open until Esc, Exit, or window close.
-    # Explicit timeouts and the startup watchdog still apply.
+    # An interactive preview remains open until Esc or window close.
     $deadline = if ($Preview -and -not $PSBoundParameters.ContainsKey('TimeoutSeconds')) {
         [DateTime]::MaxValue
     } else { [DateTime]::UtcNow.AddSeconds([Math]::Max(1, $TimeoutSeconds)) }
@@ -479,74 +443,95 @@ public static class CodexPreviewWindow {
     $wasTopmost = $true
     $finishedAt = $null
     $revealedAt = [DateTime]::UtcNow
+    $previousTitle = ''
+    $restorePending = $true
+    $targetSince = $null
     do {
         $edge.Refresh()
         if ($edge.HasExited) { break }
-        if (-not $Preview -and $overlayHandle -ne [IntPtr]::Zero -and [CodexStartupWindow]::IsWindow($overlayHandle)) {
+        if (-not $Preview) {
+            if (-not [CodexStartupWindow]::IsWindow($overlayHandle)) { break }
             try {
-                # Only the Store Codex process is eligible; never move its window.
-                $target = Find-CodexTarget $(if ($target) { $target.MainWindowHandle } else { [IntPtr]::Zero })
+                $title = Get-AnimationTitle
+                if ($title -ne $previousTitle -and $title -in @('CodexAnimationPlaying','CodexAnimationAudioBlocked','CodexAnimationFinished')) {
+                    Write-LaunchLog $title
+                    $previousTitle = $title
+                }
+                if ($title -eq 'CodexAnimationFinished' -and $null -eq $finishedAt) { $finishedAt = [DateTime]::UtcNow }
+                $foregroundProcessId = [uint32]0
+                $foreground = [CodexStartupWindow]::GetForegroundWindow()
+                $foregroundThread = [CodexStartupWindow]::GetWindowThreadProcessId($foreground, [ref]$foregroundProcessId)
+                $target = Find-CodexTarget $readyWindowHandle
+                if ($restorePending -and -not $target -and $foreground -eq $overlayHandle) {
+                    $minimized = Find-CodexTarget $readyWindowHandle -IncludeMinimized
+                    if ($minimized -and [CodexStartupWindow]::IsIconic($minimized.MainWindowHandle)) {
+                        $null = [CodexStartupWindow]::ShowWindowAsync($minimized.MainWindowHandle, 3)
+                        $restorePending = $false
+                        Write-LaunchLog 'Restoring minimized Codex window'
+                    }
+                }
+                $shouldBeTopmost = $foreground -eq $overlayHandle -or ($target -and $foregroundProcessId -eq $target.Id)
+                if ($shouldBeTopmost -ne $wasTopmost) {
+                    [CodexStartupWindow]::SetTopmost($overlayHandle, $shouldBeTopmost)
+                    $wasTopmost = $shouldBeTopmost
+                }
                 if ($target) {
+                    $restorePending = $false
+                    if ($null -eq $targetSince) { $targetSince = [DateTime]::UtcNow }
                     if ($target.MainWindowHandle -ne $readyWindowHandle) {
                         if ($null -ne $readyJob) { Remove-Job -Job $readyJob -Force -ErrorAction SilentlyContinue; $readyJob = $null }
-                        try { $readyWindowHandle = $target.MainWindowHandle; $readyJob = Start-ReadinessCheck $readyWindowHandle } catch { $readyJob = $null }
+                        $readyWindowHandle = $target.MainWindowHandle
+                        $targetSince = [DateTime]::UtcNow
+                        try { $readyJob = Start-ReadinessCheck $readyWindowHandle } catch { Write-LaunchLog 'Accessibility probe unavailable' }
                     }
-                    $foregroundProcessId = [uint32]0
-                    $foreground = [CodexStartupWindow]::GetForegroundWindow()
-                    $foregroundThread = [CodexStartupWindow]::GetWindowThreadProcessId($foreground, [ref]$foregroundProcessId)
-                    $shouldBeTopmost = $foreground -eq $overlayHandle -or $foregroundProcessId -eq $target.Id
                     if ($shouldBeTopmost -and -not [CodexStartupWindow]::IsZoomed($target.MainWindowHandle)) {
-                        $null = [CodexStartupWindow]::ShowWindow($target.MainWindowHandle, 3)
-                        [CodexStartupWindow]::FocusAnimation($overlayHandle, $foregroundThread)
+                        $null = [CodexStartupWindow]::ShowWindowAsync($target.MainWindowHandle, 3)
                     }
                     if ([CodexStartupWindow]::HasFrame($overlayHandle)) { $borderless = $false }
                     if (-not $borderless) { [CodexStartupWindow]::MakeBorderless($overlayHandle) }
                     if ([CodexStartupWindow]::Align($overlayHandle, $target.MainWindowHandle, -not $borderless, $shouldBeTopmost)) { $borderless = $true }
-                    if ($shouldBeTopmost -ne $wasTopmost) { [CodexStartupWindow]::SetTopmost($overlayHandle, $shouldBeTopmost); $wasTopmost = $shouldBeTopmost }
                     if ($foregroundProcessId -eq $target.Id) { [CodexStartupWindow]::FocusAnimation($overlayHandle, $foregroundThread) }
-                }
-                $title = New-Object System.Text.StringBuilder 256
-                $null = [CodexStartupWindow]::GetWindowText($overlayHandle, $title, $title.Capacity)
-                if ($title.ToString() -eq 'CodexAnimationFinished' -and $null -eq $finishedAt) { $finishedAt = [DateTime]::UtcNow }
+                } else { $targetSince = $null }
                 $ready = $false
                 if ($null -ne $finishedAt -and $null -ne $readyJob -and $readyJob.State -eq 'Completed' -and $target -and $target.MainWindowHandle -eq $readyWindowHandle) {
                     $ready = (Receive-Job -Job $readyJob -Keep | Select-Object -Last 1) -eq $true
                 }
+                # A visible, responsive app may have no accessible editor (for
+                # example on the sign-in screen). Avoid an unnecessary 15s tail.
+                $windowReady = $target -and $null -ne $targetSince -and [DateTime]::UtcNow -ge $targetSince.AddSeconds(4)
                 $playbackStalled = $null -eq $finishedAt -and [DateTime]::UtcNow -ge $revealedAt.AddSeconds(27)
                 $waitingExpired = $null -ne $finishedAt -and [DateTime]::UtcNow -ge $finishedAt.AddSeconds(15)
-                if ($playbackStalled -or $waitingExpired -or ($null -ne $finishedAt -and $ready -and $target -and $target.Responding)) {
-                        Write-LaunchLog "Transition: ready=$ready stalled=$playbackStalled waitExpired=$waitingExpired"
-                        # Bring Codex forward only when the user is still in
-                        # this launch flow, never after switching to another app.
-                        if ($target -and ($foreground -eq $overlayHandle -or $foregroundProcessId -eq $target.Id)) {
-                            # Fade the whole overlay while Codex remains underneath.
-                            # Stop immediately if the user switches applications.
-                            $fadeClock = [System.Diagnostics.Stopwatch]::StartNew()
-                            while ($fadeClock.ElapsedMilliseconds -lt 850) {
-                                $active = [CodexStartupWindow]::GetForegroundWindow()
-                                if ($active -ne $overlayHandle -and $active -ne $target.MainWindowHandle) { break }
-                                $t = [Math]::Min(1.0, $fadeClock.ElapsedMilliseconds / 850.0)
-                                $smooth = $t * $t * (3.0 - 2.0 * $t)
-                                if (-not [CodexStartupWindow]::SetOpacity($overlayHandle, [byte][Math]::Round(255 * (1 - $smooth)))) { break }
-                                Start-Sleep -Milliseconds 16
-                            }
+                if ($playbackStalled -or $waitingExpired -or ($null -ne $finishedAt -and ($ready -or $windowReady) -and $target -and $target.Responding)) {
+                    Write-LaunchLog "Transition: ready=$ready windowReady=$windowReady stalled=$playbackStalled waitExpired=$waitingExpired"
+                    # Bring Codex forward only when the user is still in
+                    # this launch flow, never after switching to another app.
+                    if ($target -and ($foreground -eq $overlayHandle -or $foregroundProcessId -eq $target.Id)) {
+                        # Fade the whole overlay while Codex remains underneath.
+                        # Stop immediately if the user switches applications.
+                        $fadeClock = [System.Diagnostics.Stopwatch]::StartNew()
+                        while ($fadeClock.ElapsedMilliseconds -lt 850) {
                             $active = [CodexStartupWindow]::GetForegroundWindow()
-                            if ($active -eq $overlayHandle -or $active -eq $target.MainWindowHandle) {
-                                $null = [CodexStartupWindow]::SetOpacity($overlayHandle, 0)
-                                [CodexStartupWindow]::SetTopmost($overlayHandle, $false)
-                                [CodexStartupWindow]::FocusAnimation($target.MainWindowHandle, $foregroundThread)
-                            }
+                            if ($active -ne $overlayHandle -and $active -ne $target.MainWindowHandle) { break }
+                            $t = [Math]::Min(1.0, $fadeClock.ElapsedMilliseconds / 850.0)
+                            $smooth = $t * $t * (3.0 - 2.0 * $t)
+                            if (-not [CodexStartupWindow]::SetOpacity($overlayHandle, [byte][Math]::Round(255 * (1 - $smooth)))) { break }
+                            Start-Sleep -Milliseconds 16
                         }
-                        $null = [CodexStartupWindow]::PostMessage($overlayHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
-                        $closeDeadline = [DateTime]::UtcNow.AddSeconds(2)
-                        do {
-                            Start-Sleep -Milliseconds 50
-                        } while ([CodexStartupWindow]::IsWindow($overlayHandle) -and [DateTime]::UtcNow -lt $closeDeadline)
-                        if ([CodexStartupWindow]::IsWindow($overlayHandle) -and -not $edge.HasExited) { $edge.Kill() }
+                        $active = [CodexStartupWindow]::GetForegroundWindow()
+                        if ($active -eq $overlayHandle -or $active -eq $target.MainWindowHandle) {
+                            $null = [CodexStartupWindow]::SetOpacity($overlayHandle, 0)
+                            [CodexStartupWindow]::SetTopmost($overlayHandle, $false)
+                            [CodexStartupWindow]::FocusAnimation($target.MainWindowHandle, $foregroundThread)
+                        }
+                    }
                     break
                 }
-            } catch { }
-        } elseif ($Preview -and $edge.MainWindowHandle -ne [IntPtr]::Zero) {
+            } catch {
+                Write-LaunchLog "Window coordination failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
+                break
+            }
+        } else {
+            if ($null -eq $edge.MainWindowHandle -or $edge.MainWindowHandle -eq [IntPtr]::Zero) { break }
             # Escape can request a graceful close even if Edge denied window.close().
             if ($edge.MainWindowTitle -eq 'CodexAnimationExit') { break }
             if (([CodexPreviewWindow]::GetWindowLong($edge.MainWindowHandle, -16) -band 0x00C00000) -ne 0) {
@@ -556,13 +541,8 @@ public static class CodexPreviewWindow {
         }
         Start-Sleep -Milliseconds 150
     } while ([DateTime]::UtcNow -lt $deadline)
-    if (-not $edge.HasExited) {
-        # Only ask the dedicated Edge process to close its own window. Never kill
-        # unrelated Edge processes, even if graceful window close fails.
-        $null = $edge.CloseMainWindow()
-    }
 } catch {
-    Write-LaunchLog ('Launcher error: ' + $_.Exception.Message)
+    Write-LaunchLog "Launcher error at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
     if (-not $Preview -and -not $codexRequested) {
         # A broken animation should not prevent the real app from opening.
         Open-Codex
@@ -571,14 +551,25 @@ public static class CodexPreviewWindow {
         [System.Windows.MessageBox]::Show($_.Exception.Message, 'Codex 白龙·星蚀 预览') | Out-Null
     }
 } finally {
-    if ($null -ne $readyJob) { Remove-Job -Job $readyJob -Force -ErrorAction SilentlyContinue }
-    # If an unexpected error interrupts coordination, do not leave our
-    # dedicated animation window hidden or stranded above another app.
+    # A hidden Chromium window is not Process.MainWindowHandle. Close our
+    # captured HWND directly and allow it to release its dedicated profile.
     try {
-        if (-not $Preview -and $null -ne $edge -and -not $edge.HasExited -and $overlayHandle -ne [IntPtr]::Zero -and [CodexStartupWindow]::IsWindow($overlayHandle)) {
-            $null = [CodexStartupWindow]::PostMessage($overlayHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+        if ($null -ne $edge -and -not $edge.HasExited) {
+            if ($Preview) { $null = $edge.CloseMainWindow() }
+            elseif ([CodexStartupWindow]::IsWindow($overlayHandle)) {
+                $ownerId = [uint32]0
+                $null = [CodexStartupWindow]::GetWindowThreadProcessId($overlayHandle, [ref]$ownerId)
+                if ($ownerId -eq $edge.Id) {
+                    $null = [CodexStartupWindow]::PostMessage($overlayHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+                }
+            }
+            if (-not $edge.WaitForExit(1400)) { Write-LaunchLog 'Animation process still exiting; its profile will be skipped while busy' }
         }
-    } catch { }
-    if ($ownsMutex) { $mutex.ReleaseMutex() }
+    } catch { Write-LaunchLog 'Window cleanup interrupted' }
+    if ($null -ne $readyJob) { Remove-Job -Job $readyJob -Force -ErrorAction SilentlyContinue }
+    if ($ownsMutex) {
+        Write-LaunchLog 'Launch complete'
+        $mutex.ReleaseMutex()
+    }
     if ($null -ne $mutex) { $mutex.Dispose() }
 }

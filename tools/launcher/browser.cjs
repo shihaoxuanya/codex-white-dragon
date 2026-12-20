@@ -58,6 +58,12 @@ async function open(browser, mode, reducedMotion='no-preference', live=false, vi
     if (!cancel&&!missingMovies.has(r.url())) problems.push(mode+' '+r.url()+' '+error);
   });
   page.on('request', r=>{ if (!r.url().startsWith('file:') && !r.url().startsWith('data:')) problems.push('External request '+r.url()) });
+  // Simulate an existing installation that was muted in an earlier session.
+  // This context is disposable and never shares the user's Edge profile.
+  await page.addInitScript(()=>{
+    if(location.protocol==='file:'&&localStorage.getItem('codexEclipse.muted')===null)
+      localStorage.setItem('codexEclipse.muted','1');
+  });
   if (mode==='wait') {
     // PowerShell hides, exposes, hides then reveals its overlay. Only the
     // document visibility signal is simulated here. The app owns all timing.
@@ -75,9 +81,19 @@ async function open(browser, mode, reducedMotion='no-preference', live=false, vi
   const before = Date.now();
   await page.goto(url+'?'+query);
   await page.evaluate(()=>window.filmReady);
-  assert.equal(await page.locator('#notice').isVisible(),false);
+  await checkScreen(page);
   console.log(mode, reducedMotion, live?'live':'auto', viewport.width+'x'+viewport.height, 'loaded in',Date.now()-before,'ms');
   return {page, context};
+}
+async function checkScreen(page,interact=false) {
+  if(interact){
+    const {width,height}=page.viewportSize();
+    await page.mouse.move(width*.94,height*.94);
+    await page.keyboard.press('Tab');
+  }
+  assert.equal(await page.locator('nav,button,[role="button"],video[controls],audio[controls]').count(),0,
+    'Playback controls must stay absent, including after pointer movement and Tab.');
+  assert.equal(await page.locator('#notice').isVisible(),false);
 }
 async function audible(page) {
   await page.waitForFunction(seconds=>{
@@ -96,6 +112,12 @@ async function stopped(page,exceptCoda=false) {
     return [...document.querySelectorAll(selector)].every((s,i)=>s.paused && Math.abs(s.currentTime-t[i])<.01);
   },{selector,t}));
 }
+async function mute(page,native) {
+  await page.keyboard.press('m');
+  if(native)assert.ok(await page.evaluate(()=>document.querySelector('#film').muted&&!document.querySelector('#film').paused));
+  else await stopped(page);
+  await checkScreen(page);
+}
 async function checkCrop(page,masterWidth) {
   const still=await page.evaluate(()=>{
     const c=document.querySelector('#frame'), t=c.getContext('2d').getTransform();
@@ -108,7 +130,7 @@ async function checkCrop(page,masterWidth) {
 
 // Capture the composited screen rather than reading a file-origin canvas,
 // counting animation callbacks, or manually advancing the renderer. The crop
-// excludes the controls and cursor. Measurements stay in memory.
+// keeps the character in view. Measurements stay in memory.
 const sampleWidth=512, sampleHeight=216;
 async function tailPixels(page) {
   const {width:w,height:h}=page.viewportSize();
@@ -155,6 +177,7 @@ async function waitForCodaLoop(page) {
 }
 async function checkTail(page,{reduced=false,masterWidth=0,loopCheck=false}={}) {
   const native=!!masterWidth&&packagedCoda&&!reduced;
+  await checkScreen(page,true);
   await stopped(page,native);
   if(native)await page.waitForFunction(()=>{
     const v=document.querySelector('#coda');
@@ -218,28 +241,25 @@ async function checkTail(page,{reduced=false,masterWidth=0,loopCheck=false}={}) 
 async function preview(browser,live=false,wide=false) {
   const {page,context}=await open(browser,'preview','no-preference',live,wide?wideScreen:standardScreen);
   await audible(page);
+  await checkScreen(page,true);
   const native=(wide?packagedWide:packaged)&&!live;
   assert.equal(await page.locator('#film').isVisible(),native);
   if(native)assert.equal(await page.locator('#film').getAttribute('src'),path.basename(wide?widePath:moviePath));
-  await page.locator('#pause').click();
+  await page.keyboard.press('Space');
   await stopped(page);
-  await page.locator('#pause').click();
+  await checkScreen(page,true);
+  await page.keyboard.press('Space');
   await audible(page);
+  await mute(page,native);
   await page.keyboard.press('m');
-  if(native)assert.ok(await page.evaluate(()=>document.querySelector('#film').muted&&!document.querySelector('#film').paused));
-  else await stopped(page);
-  await page.locator('#sound').click();
   await audible(page);
-  await page.locator('#skip').click();
+  await page.keyboard.press('End');
   const loopCheck=!quick&&native&&packagedCoda&&(!wide||!packaged);
   await checkTail(page,{masterWidth:native?(wide?2160:1920):0,loopCheck});
-  assert.ok(await page.locator('#exit').isVisible());
-  if(wide||loopCheck)await page.keyboard.press('r');
-  else await page.locator('#replay').click();
+  await page.keyboard.press('r');
   await audible(page);
-  assert.ok(await page.locator('#skip').isVisible());
+  await checkScreen(page);
   assert.equal(await page.locator('#film').isVisible(),native);
-  assert.ok(!(await page.locator('#exit').isVisible()));
   assert.ok(!(await page.locator('body.done').count()));
   assert.ok(await page.evaluate(()=>[...document.querySelectorAll('audio,video')].some(s=>!s.paused&&s.currentTime < 2)));
   if(native&&!wide){
@@ -255,30 +275,30 @@ async function preview(browser,live=false,wide=false) {
     }
   }
   if(wide||loopCheck){
-    await page.locator('#skip').click();
+    await page.keyboard.press('End');
     if(native&&packagedCoda)await page.waitForFunction(()=>!document.querySelector('#coda').paused&&document.querySelector('#coda').currentTime>.06);
   }
   const closed = page.waitForEvent('close',{timeout:2200}).then(()=>true,()=>false);
-  if(wide)await page.locator('#exit').click();
-  else await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
   if (!(await closed)){
     assert.equal(await page.title(),'CodexAnimationExit');
     await stopped(page);
   }
   await context.close();
-  console.log('Preview controls and '+(wide?'Exit button':'Escape')+' passed.');
+  console.log('Preview keyboard controls and Escape passed.');
 }
 async function startup(browser,mode,live=false,wide=false,viewport=wide?wideScreen:standardScreen) {
   const reduced = mode==='reduce';
-  const native=(wide?packagedWide:packaged)&&!live&&!reduced;
+  const skip=mode==='skip'||(quick&&reduced);
+  const native=(wide?packagedWide:packaged)&&!live;
   const {page,context}=await open(browser,'wait',reduced?'reduce':'no-preference',live,viewport);
-  const title = name => page.waitForFunction(s=>document.title===s,'CodexAnimation'+name,{timeout:name==='Finished'&&mode==='normal'?stallLimitMs+1500:4000});
+  const title = name => page.waitForFunction(s=>document.title===s,'CodexAnimation'+name,{timeout:name==='Finished'&&!skip?stallLimitMs+1500:4000});
   await title('Ready');
   await page.evaluate(()=>window.reveal(true));
   await title('Prepared');
   const src=await page.locator('#film').getAttribute('src');
   if(native)assert.equal(src,path.basename(wide?widePath:moviePath));
-  if(live||reduced)assert.equal(src,null);
+  if(live)assert.equal(src,null);
   await page.evaluate(()=>window.reveal(false));
   await title('Armed');
   await stopped(page);
@@ -306,17 +326,20 @@ async function startup(browser,mode,live=false,wide=false,viewport=wide?wideScre
     requestAnimationFrame(sample);
   });
   await title('Playing');
-  if (!reduced) {
+  await audible(page);
+  await checkScreen(page,true);
+  assert.equal(await page.locator('#film').isVisible(),native);
+  if(reduced){
+    await mute(page,native);
+    await page.keyboard.press('m');
     await audible(page);
-    assert.equal(await page.locator('#film').isVisible(),native);
   }
-  if (mode==='skip') await page.keyboard.press('Escape');
+  if(skip)await page.keyboard.press('Escape');
   await title('Finished');
-  await checkTail(page,{reduced,masterWidth:native?(wide?2160:1920):0});
+  await checkTail(page,{masterWidth:native?(wide?2160:1920):0});
   assert.equal(await page.title(),'CodexAnimationFinished');
-  assert.ok(!(await page.locator('nav').isVisible()));
   const m=await page.evaluate(()=>window.metrics);
-  if (mode==='normal') {
+  if (!skip) {
     assert.ok(m.ms>=duration*1000-100 && m.ms<stallLimitMs,'Playback wall clock '+m.ms+' ms, launcher limit '+stallLimitMs+' ms');
     assert.ok(m.maxAudio>duration-.8,'Audio only reached '+m.maxAudio);
     if(native){
@@ -332,7 +355,6 @@ async function startup(browser,mode,live=false,wide=false,viewport=wide?wideScre
     }));
   } else {
     assert.ok(m.ms<2900,'Expected a short sequence, got '+m.ms+'ms');
-    if (reduced) assert.equal(m.maxAudio,0);
     console.log(mode,'passed in',Math.round(m.ms),'ms');
   }
   await context.close();
@@ -340,18 +362,61 @@ async function startup(browser,mode,live=false,wide=false,viewport=wide?wideScre
 async function standalone(browser) {
   const {page,context}=await open(browser,'standalone','reduce');
   await checkTail(page,{reduced:true});
-  assert.ok(await page.locator('#replay').isVisible());
   await page.keyboard.press('r');
   await audible(page);
+  await checkScreen(page,true);
   await page.keyboard.press('Space');
   await stopped(page);
+  await checkScreen(page,true);
   await page.keyboard.press('Space');
   await audible(page);
   await page.keyboard.press('Escape');
-  assert.ok(await page.locator('#replay').isVisible());
   await checkTail(page,{reduced:true});
   await context.close();
   console.log('Reduced-motion poster and manual playback passed.');
+}
+async function sessionMute(browser) {
+  // Explicit desktop previews still play with reduced motion enabled.
+  const {page,context}=await open(browser,'preview','reduce');
+  await audible(page);
+  await mute(page,packaged);
+  await page.reload();
+  await page.evaluate(()=>window.filmReady);
+  await audible(page);
+  await checkScreen(page,true);
+  await context.close();
+  console.log('New preview starts with sound after muting the previous session.');
+}
+async function blockedAudio(browser) {
+  const {page,context}=await open(browser,'standalone');
+  // Simulate a browser rejecting the first audible play() call only. Video
+  // must continue silently and the next gesture must restore actual audio.
+  await page.addInitScript(()=>{
+    const play=HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play=function(){
+      if(!window.deniedAudio&&!this.muted&&(this.id==='film'||this.id==='score')){
+        window.deniedAudio=this.id;
+        return Promise.reject(new DOMException('Autoplay denied for test','NotAllowedError'));
+      }
+      return play.call(this);
+    };
+  });
+  for(const live of packaged?[false,true]:[true]){
+    await page.goto(url+(live?'?live=1':''));
+    await page.evaluate(()=>window.filmReady);
+    await page.waitForFunction(live=>{
+      const v=document.querySelector('#film');
+      return live ? window.deniedAudio==='score'&&document.querySelector('#score').paused :
+        window.deniedAudio==='film'&&v.muted&&!v.paused&&!v.hidden&&v.currentTime>.09;
+    },live);
+    await checkScreen(page);
+    if(live&&packaged)await page.keyboard.press('m');
+    else await page.mouse.click(standardScreen.width/2,standardScreen.height/2);
+    await audible(page);
+    await checkScreen(page,true);
+  }
+  await context.close();
+  console.log('Recovery from blocked autoplay passed.');
 }
 async function alternateModes(browser) {
   const {page,context}=await open(browser,'standalone','no-preference',false,{width:1920,height:1200});
@@ -362,6 +427,7 @@ async function alternateModes(browser) {
   await page.setViewportSize({width:1920,height:1080});
   await page.goto(url+'?render=1');
   await page.evaluate(async()=>{await window.filmReady;window.renderAt(7.45)});
+  await checkScreen(page);
   await stopped(page);
   assert.equal(await page.locator('#film').getAttribute('src'),null);
   if(packaged){
@@ -390,6 +456,8 @@ async function alternateModes(browser) {
   const browser=await chromium.launch({headless:true,executablePath,args:['--autoplay-policy=no-user-gesture-required']});
   try {
     await preview(browser);
+    await sessionMute(browser);
+    await blockedAudio(browser);
     await standalone(browser);
     await alternateModes(browser);
     for (const mode of quick?['reduce','skip']:['reduce','skip','normal']) await startup(browser,mode);

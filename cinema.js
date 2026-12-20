@@ -1154,10 +1154,12 @@ function renderAt(seconds){
   g.drawImage(exposure,0,0);g.restore();
 }
 window.renderAt=renderAt;
-const body=document.body, sound=$('sound'), pause=$('pause');
-const reduce=!exporting&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+const body=document.body;
+// The desktop shortcuts explicitly request playback, even when Windows
+// disables window animations. Standalone pages keep the OS preference.
+const reduce=!exporting&&!launch&&!preview&&matchMedia('(prefers-reduced-motion: reduce)').matches;
 let paused=false, done=false, blocked=false, playing=false, muted=false, current=0;
-let start=0,raf=0,idle=0,last=0,frames=0,totalMs=0;
+let start=0,raf=0,last=0,frames=0,totalMs=0;
 let tailStart=0;
 const movie=$('film'), coda=$('coda');
 let tailTimer=0,tailActive=false,tailFailed=false,tailGeneration=0;
@@ -1165,37 +1167,20 @@ const standardCut={file:'Codex-Eclipse.mp4',width:1920,codec:'avc1.64002A'};
 const wideCut={file:'Codex-Eclipse-Wide.mp4',width:2160,codec:'avc1.640032'};
 let usingMovie=null, posterCut=null, stallTimer=0;
 score.volume=movie.volume=.73;
-try{muted=localStorage.getItem('codexEclipse.muted')==='1'}catch{}
-function controls(){
-  const silent=muted||blocked;
-  body.classList.toggle('done',done);
-  body.classList.toggle('paused',paused);
-  sound.classList.toggle('silent',silent);
-  sound.querySelector('span').hidden=!blocked||done||muted;
-  sound.title=silent?'开启声音 (M)':'静音 (M)';
-  sound.setAttribute('aria-label',sound.title);
-  pause.title=paused?'继续 (空格)':'暂停 (空格)';
-  pause.setAttribute('aria-label',pause.title);
-  $('exit').hidden=!preview||!done;
-  $('screen').hidden=preview||launch||!document.fullscreenEnabled;
-  pause.hidden=launch;
-  sound.hidden=launch&&reduce;
-}
-function wake(){
-  body.classList.remove('idle');
-  clearTimeout(idle);
-  if(!paused&&(!blocked||done))idle=setTimeout(()=>body.classList.add('idle'),done?2600:1250);
+// M applies only to this playback session. Never inherit a previous mute.
+function reportPlayback(){
+  if(launch&&playing&&!done)document.title=blocked?'CodexAnimationAudioBlocked':'CodexAnimationPlaying';
 }
 function playSound(){
-  if(usingMovie||muted||paused||done||!playing||reduce&&launch)return;
+  if(usingMovie||muted||paused||done||!playing)return;
   score.currentTime=current;
   score.play().then(()=>{
     if(!playing||paused||done||muted){score.pause();return}
     if(abs(score.currentTime-current)>.066)score.currentTime=current;
-    blocked=false;controls();wake();
+    blocked=false;reportPlayback();
   }).catch(error=>{
     if(error.name==='AbortError')return;
-    blocked=true;controls();wake();
+    blocked=true;reportPlayback();
   });
 }
 // The pre-rendered cut carries its own synchronized AAC track. Its source
@@ -1295,11 +1280,11 @@ function runMovie(){
   watchMovie();
   movie.play().then(()=>{
     if(!usingMovie||paused||done)return;
-    movie.hidden=false;watchMovie();
+    movie.hidden=false;watchMovie();reportPlayback();
   }).catch(error=>{
     if(!usingMovie||paused||done||error.name==='AbortError')return;
     if(error.name==='NotAllowedError'&&!movie.muted){
-      blocked=true;controls();wake();runMovie();
+      blocked=true;runMovie();
     }else switchToCanvas(true);
   });
 }
@@ -1319,12 +1304,10 @@ movie.ontimeupdate=()=>{watchMovie();samplePlayback(movie)};
 movie.onended=()=>{if(usingMovie&&!paused&&movie.ended)finish()};
 function toggleSound(){
   muted=!blocked&&!muted;blocked=false;
-  try{localStorage.setItem('codexEclipse.muted',muted?'1':'0')}catch{}
   if(usingMovie){
     movie.muted=muted;
     if(!paused&&movie.paused)runMovie();
   }else if(muted)score.pause();else playSound();
-  controls();wake();
 }
 // Preserve the 16:9 camera's centre crop when the window is wider than
 // that master. At 2:1, the loop and film are already the same size.
@@ -1373,7 +1356,7 @@ function enterTail(fast){
 }
 function finish(){
   if(done)return;
-  clearTimeout(idle);cancelAnimationFrame(raf);score.pause();
+  cancelAnimationFrame(raf);score.pause();
   playing=false;paused=false;done=true;current=DURATION;
   // Transfer the master camera and its exact time to the living end scene.
   // The host can begin the fade as soon as it is ready, independently of rAF.
@@ -1386,10 +1369,8 @@ function finish(){
     g.setTransform(scale,0,0,scale,frame.width*.5,frame.height*.5);
     g.drawImage(coda,-1080,-540);
   }else paintFramed(current,posterCut);
-  stopMovie();controls();enterTail(fast);
-  if(launch){
-    body.classList.add('waiting');document.title='CodexAnimationFinished';
-  }else wake();
+  stopMovie();body.classList.add('done');enterTail(fast);
+  if(launch)document.title='CodexAnimationFinished';
 }
 function continueScene(now){
   if(!done||reduce)return;
@@ -1417,13 +1398,9 @@ function play(explicit=false){
   cancelAnimationFrame(raf);score.pause();stopCoda();stopMovie();
   if(coda.readyState&&coda.currentTime>0)coda.currentTime=0;
   posterCut=null;
-  body.classList.remove('waiting');
-  playing=true;paused=done=false;last=frames=totalMs=current=0;controls();wake();
-  if(reduce&&!explicit){
-    if(launch){body.classList.add('waiting');renderAt(DURATION);setTimeout(finish,720)}
-    else finish();
-    return;
-  }
+  body.classList.remove('done');
+  playing=true;paused=done=false;last=frames=totalMs=current=0;
+  if(reduce&&!explicit){finish();return}
   usingMovie=selectMovie();
   paintFramed(0,usingMovie);
   if(usingMovie){
@@ -1443,7 +1420,6 @@ function togglePause(){
     if(paused){clearTimeout(stallTimer);movie.pause()}else runMovie();
   }else if(paused){cancelAnimationFrame(raf);score.pause()}
   else {start=performance.now()-current*1000;last=0;playSound();raf=requestAnimationFrame(step)}
-  controls();wake();
 }
 function escape(){
   if(preview){
@@ -1465,7 +1441,7 @@ function arm(){
       else document.title='CodexAnimationReady';
     }else if(armed){
       started=true;clearInterval(watch);document.removeEventListener('visibilitychange',onVisibility);
-      resize();play();document.title='CodexAnimationPlaying';
+      resize();play();
     }else if(hiddenOnce&&!prepared){
       const left=screen.availLeft??0,top=screen.availTop??0;
       const vw=min(screenX+outerWidth,left+screen.availWidth)-max(screenX,left);
@@ -1476,7 +1452,7 @@ function arm(){
       if(performance.now()-stable>=700){
         prepared=true;resize();
         const cut=selectMovie();
-        prepareMovie(cut);paintFramed(reduce?DURATION:0,cut);
+        prepareMovie(cut);paintFramed(0,cut);
         requestAnimationFrame(()=>requestAnimationFrame(()=>{if(!armed&&!done)document.title='CodexAnimationPrepared'}));
       }
     }
@@ -1485,18 +1461,16 @@ function arm(){
   document.addEventListener('visibilitychange',onVisibility);onVisibility();
 }
 function wire(){
-  sound.onclick=toggleSound;pause.onclick=togglePause;
-  $('skip').onclick=finish;$('replay').onclick=()=>play(true);$('exit').onclick=escape;$('screen').onclick=fullScreen;
   frame.onclick=()=>{if(blocked&&!done)toggleSound();else if(!launch)togglePause()};
-  document.addEventListener('pointermove',wake,{passive:true});
   document.addEventListener('keydown',e=>{
     if(e.repeat||e.altKey||e.metaKey||e.ctrlKey)return;
     const key=e.key.toLowerCase();
     if(key==='escape')escape();
+    if(key==='end'&&!launch){e.preventDefault();finish()}
     if(key==='m')toggleSound();
     if(!launch&&key==='r')play(true);
     if(key==='f')fullScreen();
-    if(key===' '&&e.target.tagName!=='BUTTON'){e.preventDefault();togglePause()}
+    if(key===' '){e.preventDefault();togglePause()}
   });
   window.addEventListener('resize',()=>{
     resize();
@@ -1516,7 +1490,6 @@ function wire(){
   window.addEventListener('pagehide',()=>{score.pause();stopCoda();stopMovie();cancelAnimationFrame(raf)});
 }
 window.filmReady=(async()=>{
-  if(exporting)body.className='render';
   if(!launch)prepareMovie(selectMovie());
   await Promise.all(['horizon','tempest','dawn','dragoness','welcome','iris','eclipse'].map(async id=>{
     const img=new Image();img.src=window.eclipseTextures?.[id]||'art/'+id+(id==='eclipse'?'.svg':'.png');

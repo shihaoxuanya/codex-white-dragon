@@ -14,7 +14,7 @@ function Notify([string]$message, [bool]$failed = $false) {
 
 try {
     $payload = @(
-        'Start-Codex-Animation.vbs', 'Preview-Animation.vbs', 'launcher.ps1', 'animation.html',
+        'Start-Codex-Animation.vbs', 'Preview-Animation.vbs', 'launcher.ps1', 'EclipseHost.cs', 'animation.html',
         'cinema.js', 'score.wav', 'white-dragon-icon.ico'
     )
     foreach ($name in $payload) {
@@ -48,7 +48,7 @@ try {
     $version = Join-Path $versions ([guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $version -Force | Out-Null
     foreach ($name in $payload) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $version $name) }
-    # Video is an optional accelerator. The responsive canvas works on its own.
+    # Prefer native video. The web renderer can also run without the movies.
     foreach ($cut in 'Codex-Eclipse.mp4','Codex-Eclipse-Wide.mp4','Codex-Eclipse-Coda.mp4') {
         $film = Join-Path $PSScriptRoot $cut
         if (Test-Path -LiteralPath $film -PathType Leaf) {

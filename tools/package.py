@@ -8,7 +8,7 @@ root = Path(__file__).resolve().parents[1]
 manifest = [
     "ART.md", "README.md", "Eclipse-Preview.png", "Transition-Compare.mp4", "Codex-Eclipse.mp4", "Codex-Eclipse-Wide.mp4",
     "animation.html", "cinema.js", "Codex-Eclipse-Coda.mp4", "art/rig.js", "art/textures.js",
-    "Install-Codex.vbs", "install.ps1", "launcher.ps1", "Preview-Animation.vbs",
+    "Install-Codex.vbs", "install.ps1", "launcher.ps1", "EclipseHost.cs", "Preview-Animation.vbs",
     "Start-Codex-Animation.vbs", "score.wav", "white-dragon-icon.ico",
     "art/dawn.png", "art/dragoness.png", "art/eclipse.svg", "art/horizon.png",
     "art/iris.png", "art/tempest.png", "art/welcome.png", "art/eclipse-portrait.png",

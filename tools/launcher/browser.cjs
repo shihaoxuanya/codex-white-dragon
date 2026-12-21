@@ -39,7 +39,7 @@ const executablePath = fs.existsSync(cache) ? fs.readdirSync(cache)
   .find(f => fs.existsSync(f)) : undefined;
 const problems = [];
 
-async function open(browser, mode, reducedMotion='no-preference', live=false, viewport=standardScreen) {
+async function open(browser, mode, reducedMotion='no-preference', live=false, viewport=standardScreen, initiallyHidden=false) {
   const context = await browser.newContext({viewport, reducedMotion});
   const page = await context.newPage();
   page.setDefaultTimeout(6000);
@@ -64,9 +64,9 @@ async function open(browser, mode, reducedMotion='no-preference', live=false, vi
     if(location.protocol==='file:'&&localStorage.getItem('codexEclipse.muted')===null)
       localStorage.setItem('codexEclipse.muted','1');
   });
-  if (mode==='wait') {
-    // PowerShell hides, exposes, hides then reveals its overlay. Only the
-    // document visibility signal is simulated here. The app owns all timing.
+  if (initiallyHidden) {
+    // Simulate a minimized app until its first reveal. Tests for an already
+    // visible window use the browser's unmodified visibility state.
     await page.addInitScript(()=>{
       let hidden = true;
       Object.defineProperty(document,'hidden',{get:()=>hidden,configurable:true});
@@ -290,18 +290,18 @@ async function preview(browser,live=false,wide=false) {
 async function startup(browser,mode,live=false,wide=false,viewport=wide?wideScreen:standardScreen) {
   const reduced = mode==='reduce';
   const skip=mode==='skip'||(quick&&reduced);
+  const initiallyHidden=mode!=='skip';
   const native=(wide?packagedWide:packaged)&&!live;
-  const {page,context}=await open(browser,'wait',reduced?'reduce':'no-preference',live,viewport);
+  const {page,context}=await open(browser,'wait',reduced?'reduce':'no-preference',live,viewport,initiallyHidden);
   const title = name => page.waitForFunction(s=>document.title===s,'CodexAnimation'+name,{timeout:name==='Finished'&&!skip?stallLimitMs+1500:4000});
-  await title('Ready');
-  await page.evaluate(()=>window.reveal(true));
-  await title('Prepared');
+  if(initiallyHidden){
+    await stopped(page);
+    assert.ok(await page.evaluate(()=>[...document.querySelectorAll('audio,video')].every(s=>s.currentTime===0)),
+      'Media must stay at the opening frame until visible.');
+  }
   const src=await page.locator('#film').getAttribute('src');
   if(native)assert.equal(src,path.basename(wide?widePath:moviePath));
   if(live)assert.equal(src,null);
-  await page.evaluate(()=>window.reveal(false));
-  await title('Armed');
-  await stopped(page);
   await page.evaluate(()=>{
     window.metrics = {start:performance.now(), frames:[], sizes:[], maxAudio:0};
     const m=window.metrics, audio=document.querySelector('#score'), v=document.querySelector('#film'), c=document.querySelector('#frame');
@@ -322,7 +322,7 @@ async function startup(browser,mode,live=false,wide=false,viewport=wide?wideScre
       m.maxAudio=Math.max(m.maxAudio,audio.currentTime,v.currentTime);
       m.frames.push(now-previous); previous=now; requestAnimationFrame(sample);
     }
-    window.reveal(true);
+    window.reveal?.(true);
     requestAnimationFrame(sample);
   });
   await title('Playing');
@@ -333,6 +333,13 @@ async function startup(browser,mode,live=false,wide=false,viewport=wide?wideScre
     await mute(page,native);
     await page.keyboard.press('m');
     await audible(page);
+    const continued=await page.evaluate(()=>{
+      const media=[...document.querySelectorAll('audio,video')].find(s=>!s.paused);
+      const before=media.currentTime;
+      window.reveal(false);window.reveal(true);
+      return !media.paused&&media.currentTime>=before;
+    });
+    assert.ok(continued,'Returning to the fallback must not restart playback.');
   }
   if(skip)await page.keyboard.press('Escape');
   await title('Finished');
@@ -401,18 +408,22 @@ async function blockedAudio(browser) {
       return play.call(this);
     };
   });
-  for(const live of packaged?[false,true]:[true]){
-    await page.goto(url+(live?'?live=1':''));
+  for(const launch of [false,true])for(const live of packaged?[false,true]:[true]){
+    const flags=new URLSearchParams(launch?{launcher:1,wait:1}:{});
+    if(live)flags.set('live','1');
+    await page.goto(url+'?'+flags);
     await page.evaluate(()=>window.filmReady);
     await page.waitForFunction(live=>{
       const v=document.querySelector('#film');
       return live ? window.deniedAudio==='score'&&document.querySelector('#score').paused :
         window.deniedAudio==='film'&&v.muted&&!v.paused&&!v.hidden&&v.currentTime>.09;
     },live);
+    if(launch)await page.waitForFunction(()=>document.title==='CodexAnimationAudioBlocked');
     await checkScreen(page);
     if(live&&packaged)await page.keyboard.press('m');
     else await page.mouse.click(standardScreen.width/2,standardScreen.height/2);
     await audible(page);
+    if(launch)assert.equal(await page.title(),'CodexAnimationPlaying');
     await checkScreen(page,true);
   }
   await context.close();

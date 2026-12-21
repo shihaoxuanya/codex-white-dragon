@@ -1110,8 +1110,7 @@ function refocus(t){
 }
 
 
-// Playback. The launcher moves its initially hidden webview onto the Codex
-// monitor before revealing it. Handshake titles are part of the PS protocol.
+// Playback. The desktop fallback reports playback state through its title.
 function expose(seconds){
   secondsNow=max(0,seconds);
   const t=beatAt(secondsNow);
@@ -1307,6 +1306,7 @@ function toggleSound(){
   if(usingMovie){
     movie.muted=muted;
     if(!paused&&movie.paused)runMovie();
+    else if(!movie.paused)reportPlayback();
   }else if(muted)score.pause();else playSound();
 }
 // Preserve the 16:9 camera's centre crop when the window is wider than
@@ -1431,34 +1431,12 @@ async function fullScreen(){
   if(launch||preview)return;
   try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}catch{}
 }
-function arm(){
-  let hiddenOnce=document.hidden,prepared=false,armed=false,started=false,geometry='',stable=performance.now();
-  const onVisibility=()=>{
-    if(started||done)return;
-    if(document.hidden){
-      hiddenOnce=true;
-      if(prepared){armed=true;document.title='CodexAnimationArmed'}
-      else document.title='CodexAnimationReady';
-    }else if(armed){
-      started=true;clearInterval(watch);document.removeEventListener('visibilitychange',onVisibility);
-      resize();play();
-    }else if(hiddenOnce&&!prepared){
-      const left=screen.availLeft??0,top=screen.availTop??0;
-      const vw=min(screenX+outerWidth,left+screen.availWidth)-max(screenX,left);
-      const vh=min(screenY+outerHeight,top+screen.availHeight)-max(screenY,top);
-      if(vw<100||vh<100)return;
-      const next=[screenX,screenY,outerWidth,outerHeight,innerWidth,innerHeight,devicePixelRatio].join(',');
-      if(next!==geometry){geometry=next;stable=performance.now()}
-      if(performance.now()-stable>=700){
-        prepared=true;resize();
-        const cut=selectMovie();
-        prepareMovie(cut);paintFramed(0,cut);
-        requestAnimationFrame(()=>requestAnimationFrame(()=>{if(!armed&&!done)document.title='CodexAnimationPrepared'}));
-      }
-    }
-  };
-  const watch=setInterval(onVisibility,100);
-  document.addEventListener('visibilitychange',onVisibility);onVisibility();
+function startWhenVisible(){
+  if(document.hidden)return;
+  // Only startup depends on visibility. Returning from another app must
+  // never rewind the movie or restart a finished sequence.
+  document.removeEventListener('visibilitychange',startWhenVisible);
+  if(!done){resize();play()}
 }
 function wire(){
   frame.onclick=()=>{if(blocked&&!done)toggleSound();else if(!launch)togglePause()};
@@ -1490,7 +1468,7 @@ function wire(){
   window.addEventListener('pagehide',()=>{score.pause();stopCoda();stopMovie();cancelAnimationFrame(raf)});
 }
 window.filmReady=(async()=>{
-  if(!launch)prepareMovie(selectMovie());
+  prepareMovie(selectMovie());
   await Promise.all(['horizon','tempest','dawn','dragoness','welcome','iris','eclipse'].map(async id=>{
     const img=new Image();img.src=window.eclipseTextures?.[id]||'art/'+id+(id==='eclipse'?'.svg':'.png');
     await img.decode();art[id]=img;
@@ -1500,7 +1478,9 @@ window.filmReady=(async()=>{
   delete window.eclipseTextures;
   ready=true;
   if(exporting){window.addEventListener('resize',resize);return}
-  wire();if(launch)arm();else play();
+  wire();
+  if(launch&&document.hidden)document.addEventListener('visibilitychange',startWhenVisible);
+  else play();
 })();
 window.filmReady.catch(e=>{
   if(launch){document.title='CodexAnimationFinished';window.close()}
